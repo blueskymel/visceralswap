@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { computeVisceralScore, computeWaistToHeightRatio } from "./visceral";
+
+test("0-calorie diet soda stays low visceral risk", () => {
+  const res = computeVisceralScore({
+    kcal: 0,
+    added_sugar_g: 0,
+    fiber_g: 0,
+    sat_fat_g: 0,
+    protein_g: 0,
+    alcohol_g: 0,
+    nova_group: 4,
+    is_liquid: true,
+  });
+  assert.equal(res.tier, "low");
+  assert.ok(res.score <= 20, `expected <= 20, got ${res.score}`);
+  assert.ok(res.flags.includes("zero_cal_beverage"));
+});
+
+test("high-fiber whole food gets buffer credits and low score", () => {
+  const res = computeVisceralScore({
+    kcal: 320,
+    added_sugar_g: 0,
+    fiber_g: 9,
+    sat_fat_g: 2,
+    protein_g: 28,
+    alcohol_g: 0,
+    nova_group: 1,
+    is_liquid: false,
+  });
+  assert.equal(res.tier, "low");
+  assert.ok(res.flags.includes("fiber_buffer_credit"));
+  assert.ok(res.flags.includes("protein_satiety_credit"));
+});
+
+test("boba tea triggers liquid_fructose and high/severe score", () => {
+  const res = computeVisceralScore({
+    kcal: 450,
+    added_sugar_g: 42,
+    fiber_g: 0,
+    sat_fat_g: 6,
+    protein_g: 3,
+    alcohol_g: 0,
+    nova_group: 4,
+    is_liquid: true,
+  });
+  assert.ok(res.flags.includes("liquid_fructose"));
+  assert.ok(res.score >= 65, `expected >= 65, got ${res.score}`);
+  assert.ok(res.tier === "high" || res.tier === "severe");
+});
+
+test("alcohol triggers alcohol_lock and severe tier", () => {
+  const res = computeVisceralScore({
+    kcal: 240,
+    added_sugar_g: 4,
+    fiber_g: 0,
+    sat_fat_g: 0,
+    protein_g: 0,
+    alcohol_g: 20,
+    nova_group: 2,
+    is_liquid: true,
+  });
+  assert.ok(res.flags.includes("alcohol_lock"));
+  assert.equal(res.tier, "severe");
+});
+
+test("waist-to-height ratio threshold math", () => {
+  const healthy = computeWaistToHeightRatio(84, 175);
+  assert.equal(healthy.category, "healthy");
+  assert.equal(healthy.targetMaxWaistCm, 87.5);
+
+  const high = computeWaistToHeightRatio(108, 175);
+  assert.equal(high.category, "high_risk");
+});
