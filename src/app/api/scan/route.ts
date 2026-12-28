@@ -2,9 +2,20 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { computeVisceralScore } from "@/lib/scoring/visceral";
 import { sha256Hex } from "@/lib/vision/hash";
-import { findCachedFood } from "@/lib/vision/cache";
+
+import {
+  findCachedFood,
+  saveCachedFood,
+} from "@/lib/vision/cache";
+
+import { extractFoodWithGemini } from "@/lib/vision/gemini";
 import { scoreExtractedFood } from "@/lib/vision/score";
 import { authenticateScan } from "@/lib/vision/auth";
+import { createQuotaClient } from "@/lib/vision/quota-client";
+
+import {
+  reserveVisionScanQuota,
+} from "@/lib/billing/quota";
 
 export const runtime = "nodejs";
 
@@ -15,6 +26,10 @@ const ALLOWED_IMAGE_TYPES = [
   "image/png",
   "image/webp",
 ];
+
+// ---------------------------------------------------------
+// Open Food Facts types
+// ---------------------------------------------------------
 
 interface OpenFoodFactsResponse {
   status: number;
@@ -35,24 +50,21 @@ interface OpenFoodFactsResponse {
   };
 }
 
-/**
- * Validate common retail barcode formats.
- *
- * This validates the format only.
- * It does not verify the barcode check digit.
- */
+// ---------------------------------------------------------
+// Barcode validation
+// ---------------------------------------------------------
+
 function isValidBarcode(barcode: string): boolean {
   return /^\d{8,14}$/.test(barcode);
 }
 
-/**
- * Look up packaged food using Open Food Facts.
- *
- * No Gemini call is required.
- */
+// ---------------------------------------------------------
+// Open Food Facts lookup
+// ---------------------------------------------------------
+
 async function lookupOpenFoodFacts(barcode: string) {
   const url =
-    `https://world.openfoodfacts.org/api/v2/product/` +
+    "https://world.openfoodfacts.org/api/v2/product/" +
     `${encodeURIComponent(barcode)}.json`;
 
   const response = await fetch(url, {
@@ -77,7 +89,6 @@ async function lookupOpenFoodFacts(barcode: string) {
   const product = json.product;
 
   const nutrients = product.nutriments ?? {};
-
   const categories = product.categories_tags ?? [];
 
   const isLiquid = categories.some((category) =>
@@ -97,17 +108,13 @@ async function lookupOpenFoodFacts(barcode: string) {
       : 3;
 
   /*
-   * Compatibility mapping for scoring version 1.
+   * Scoring version 1 compatibility:
    *
-   * IMPORTANT:
-   * Open Food Facts sugars_100g represents total sugars,
-   * not necessarily added sugars.
+   * Open Food Facts sugars_100g represents total
+   * sugars, not necessarily added sugars.
    *
    * This mapping is retained temporarily to preserve
    * existing scoring behaviour.
-   *
-   * Do not interpret this as a clinically validated
-   * added-sugar measurement.
    */
 
   const macros = {
@@ -162,27 +169,19 @@ async function lookupOpenFoodFacts(barcode: string) {
   };
 }
 
-/**
- * Stage 1: Barcode lookup.
- *
- * No authentication required.
- * No AI quota consumed.
- */
-async function handleBarcodeRequest(
-  req: NextRequest
-) {
+// ---------------------------------------------------------
+// Stage 1: Barcode lookup
+// ---------------------------------------------------------
+
+async function handleBarcodeRequest(req: NextRequest) {
   let body: { barcode?: unknown };
 
   try {
     body = await req.json();
   } catch {
     return NextResponse.json(
-      {
-        error: "Invalid JSON request",
-      },
-      {
-        status: 400,
-      }
+      { error: "Invalid JSON request" },
+      { status: 400 }
     );
   }
 
@@ -193,24 +192,17 @@ async function handleBarcodeRequest(
 
   if (!barcode) {
     return NextResponse.json(
-      {
-        error: "Missing barcode",
-      },
-      {
-        status: 400,
-      }
+      { error: "Missing barcode" },
+      { status: 400 }
     );
   }
 
   if (!isValidBarcode(barcode)) {
     return NextResponse.json(
       {
-        error:
-          "Barcode must contain 8 to 14 digits",
+        error: "Barcode must contain 8 to 14 digits",
       },
-      {
-        status: 400,
-      }
+      { status: 400 }
     );
   }
 
@@ -220,40 +212,28 @@ async function handleBarcodeRequest(
 
     if (!product) {
       return NextResponse.json(
-        {
-          error: "Barcode not found",
-        },
-        {
-          status: 404,
-        }
+        { error: "Barcode not found" },
+        { status: 404 }
       );
     }
 
     return NextResponse.json(product);
   } catch (error) {
-    console.error(
-      "Barcode lookup failed:",
-      error
-    );
+    console.error("Barcode lookup failed:", error);
 
     return NextResponse.json(
       {
-        error:
-          "Food database temporarily unavailable",
+        error: "Food database temporarily unavailable",
       },
-      {
-        status: 503,
-      }
+      { status: 503 }
     );
   }
 }
 
-/**
- * Check the actual file signature.
- *
- * MIME types supplied by clients cannot be trusted
- * without checking the file contents.
- */
+// ---------------------------------------------------------
+// Image signature validation
+// ---------------------------------------------------------
+
 function hasValidImageSignature(
   bytes: Uint8Array,
   mimeType: string
@@ -299,24 +279,13 @@ function hasValidImageSignature(
   return false;
 }
 
-/**
- * Stage 2: Food photo scanning.
- *
- * Current implementation:
- * - Authenticate user
- * - Validate image
- * - Calculate SHA-256
- * - Check Supabase cache
- * - Return cached analysis when available
- *
- * Gemini execution remains disabled until
- * quota enforcement is connected.
- */
-async function handleImageRequest(
-  req: NextRequest
-) {
+// ---------------------------------------------------------
+// Stage 2: Gemini food photo scanning
+// ---------------------------------------------------------
+
+async function handleImageRequest(req: NextRequest) {
   try {
-    // 1. Authenticate the user.
+    // 1. Authenticate user
 
     const userId = await authenticateScan(
       req.headers.get("authorization")
@@ -324,16 +293,12 @@ async function handleImageRequest(
 
     if (!userId) {
       return NextResponse.json(
-        {
-          error: "Authentication required",
-        },
-        {
-          status: 401,
-        }
+        { error: "Authentication required" },
+        { status: 401 }
       );
     }
 
-    // 2. Read uploaded image.
+    // 2. Read uploaded image
 
     let formData: FormData;
 
@@ -341,12 +306,8 @@ async function handleImageRequest(
       formData = await req.formData();
     } catch {
       return NextResponse.json(
-        {
-          error: "Invalid multipart form data",
-        },
-        {
-          status: 400,
-        }
+        { error: "Invalid multipart form data" },
+        { status: 400 }
       );
     }
 
@@ -354,32 +315,21 @@ async function handleImageRequest(
 
     if (!(file instanceof File)) {
       return NextResponse.json(
-        {
-          error: "Expected image file",
-        },
-        {
-          status: 400,
-        }
+        { error: "Expected image file" },
+        { status: 400 }
       );
     }
 
-    // 3. Validate MIME type.
+    // 3. Validate image type
 
-    if (
-      !ALLOWED_IMAGE_TYPES.includes(file.type)
-    ) {
+    if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
       return NextResponse.json(
-        {
-          error: "Unsupported image format",
-          allowedTypes: ALLOWED_IMAGE_TYPES,
-        },
-        {
-          status: 415,
-        }
+        { error: "Unsupported image format" },
+        { status: 415 }
       );
     }
 
-    // 4. Validate file size.
+    // 4. Validate image size
 
     if (
       file.size === 0 ||
@@ -387,101 +337,151 @@ async function handleImageRequest(
     ) {
       return NextResponse.json(
         {
-          error:
-            "Image must be between 1 byte and 4 MB",
+          error: "Image must be between 1 byte and 4 MB",
         },
-        {
-          status: 413,
-        }
+        { status: 413 }
       );
     }
 
-    // 5. Read image bytes.
+    // 5. Read image bytes
 
     const bytes = new Uint8Array(
       await file.arrayBuffer()
     );
 
-    // 6. Validate file signature.
+    // 6. Validate file signature
 
-    if (
-      !hasValidImageSignature(
-        bytes,
-        file.type
-      )
-    ) {
+    if (!hasValidImageSignature(bytes, file.type)) {
       return NextResponse.json(
         {
           error:
             "Image contents do not match the declared format",
         },
-        {
-          status: 415,
-        }
+        { status: 415 }
       );
     }
 
-    // 7. Calculate exact SHA-256 hash.
+    // 7. Calculate exact SHA-256
 
     const exactSha256 = sha256Hex(bytes);
 
-    // 8. Check Supabase cache.
+    // 8. Check Supabase cache
 
-    const cached = await findCachedFood(
-      exactSha256
-    );
+    const cached = await findCachedFood(exactSha256);
 
     if (cached) {
       return NextResponse.json({
         source: "cache",
-
         food: cached,
-
         ...scoreExtractedFood(cached),
-
         ai_cost_micro_usd: 0,
       });
     }
 
+    // 9. Create quota client
+
+    const quotaClient = createQuotaClient();
+
     /*
-     * SECURITY GATE
+     * Subscription lookup is not implemented yet.
      *
-     * Cache miss detected.
+     * All authenticated users are temporarily
+     * treated as free-tier users.
      *
-     * Before invoking Gemini:
-     *
-     * 1. Determine subscription tier from trusted
-     *    server-side subscription data.
-     *
-     * 2. Reserve a vision scan quota using
-     *    consume_vision_quota.
-     *
-     * 3. Reject requests exceeding quota.
-     *
-     * 4. Call Gemini Vision.
-     *
-     * 5. Validate extracted nutritional data.
-     *
-     * 6. Save validated extraction to Supabase.
-     *
-     * 7. Refund quota on eligible provider failures.
-     *
-     * Never accept subscription tier or user ID
-     * directly from the client.
+     * Never accept the subscription tier directly
+     * from the client.
      */
 
-    return NextResponse.json(
-      {
-        error:
-          "Vision quota integration required",
+    // 10. Reserve vision quota
 
-        code:
-          "VISION_QUOTA_NOT_CONFIGURED",
-      },
-      {
-        status: 503,
-      }
+    const quota = await reserveVisionScanQuota(
+      quotaClient,
+      userId,
+      "free"
     );
+
+    if (!quota.allowed) {
+      return NextResponse.json(
+        {
+          error: "Vision scan quota exceeded",
+          remaining: quota.remaining,
+          windowEnd: quota.windowEnd,
+        },
+        { status: 429 }
+      );
+    }
+
+    // 11. Call Gemini Vision
+
+    let extraction;
+
+    try {
+      extraction = await extractFoodWithGemini(
+        bytes,
+        file.type
+      );
+    } catch (error) {
+      console.error(
+        "Gemini extraction failed:",
+        error
+      );
+
+      /*
+       * Automatic refunds are intentionally
+       * disabled until individual scan
+       * reservations are tracked.
+       */
+
+      return NextResponse.json(
+        {
+          error: "Food analysis unavailable",
+          quotaMayHaveBeenConsumed: true,
+        },
+        { status: 503 }
+      );
+    }
+
+    // 12. Calculate deterministic assessment
+
+    const assessment = scoreExtractedFood(
+      extraction
+    );
+
+    // 13. Save successful extraction to cache
+
+    try {
+      await saveCachedFood(
+        exactSha256,
+        extraction
+      );
+    } catch (error) {
+      /*
+       * Gemini has already completed.
+       * A cache failure should not discard
+       * the successful analysis.
+       */
+
+      console.error(
+        "Vision cache write failed:",
+        error
+      );
+    }
+
+    // 14. Return analysis
+
+    return NextResponse.json({
+      source: "gemini",
+
+      food: extraction,
+
+      ...assessment,
+
+      quota: {
+        remaining: quota.remaining,
+        windowEnd: quota.windowEnd,
+      },
+    });
+
   } catch (error) {
     console.error(
       "Vision scan failed:",
@@ -492,34 +492,28 @@ async function handleImageRequest(
       {
         error: "Unable to process image",
       },
-      {
-        status: 503,
-      }
+      { status: 503 }
     );
   }
 }
 
-/**
- * Main API endpoint.
- *
- * JSON      -> Barcode lookup
- * Multipart -> Food photo scanning
- */
-export async function POST(
-  req: NextRequest
-) {
+// ---------------------------------------------------------
+// Main API endpoint
+// ---------------------------------------------------------
+
+export async function POST(req: NextRequest) {
   const contentType =
     req.headers.get("content-type") ?? "";
 
-  if (
-    contentType.includes("application/json")
-  ) {
+  // Barcode lookup
+
+  if (contentType.includes("application/json")) {
     return handleBarcodeRequest(req);
   }
 
-  if (
-    contentType.includes("multipart/form-data")
-  ) {
+  // Food photo scanning
+
+  if (contentType.includes("multipart/form-data")) {
     return handleImageRequest(req);
   }
 
@@ -527,8 +521,6 @@ export async function POST(
     {
       error: "Unsupported content type",
     },
-    {
-      status: 415,
-    }
+    { status: 415 }
   );
 }
