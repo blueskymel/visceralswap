@@ -9,6 +9,7 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/browser";
 
 const links = [
   { href: "/", label: "Home" },
+  { href: "/progress", label: "Progress" },
   { href: "/scan", label: "Scan Food" },
   { href: "/#waist-check", label: "Waist Check" },
   { href: "/account", label: "Account" },
@@ -108,7 +109,7 @@ export function SiteNavigation() {
         </div>
       </header>
 
-      <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] md:hidden">
+      <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] md:hidden">
         {links.map((link) => (
           <Link
             key={link.href}
@@ -124,6 +125,7 @@ export function SiteNavigation() {
               {link.label === "Scan Food" && "▣"}
               {link.label === "Waist Check" && "◉"}
               {link.label === "Account" && "○"}
+              {link.label === "Progress" && "↗"}
             </span>
             {link.label === "Scan Food" ? "Scan" : link.label}
           </Link>
