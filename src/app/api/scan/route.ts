@@ -28,6 +28,36 @@ const ALLOWED_IMAGE_TYPES = [
 ];
 
 // ---------------------------------------------------------
+// Diagnostic logging
+// ---------------------------------------------------------
+
+function logScanStage(stage: string) {
+  console.log(`[SCAN] ${stage}`);
+}
+
+function logScanError(
+  stage: string,
+  error: unknown
+) {
+  console.error(`[SCAN] ${stage}`, {
+    name:
+      error instanceof Error
+        ? error.name
+        : "UnknownError",
+
+    message:
+      error instanceof Error
+        ? error.message
+        : String(error),
+
+    stack:
+      error instanceof Error
+        ? error.stack
+        : undefined,
+  });
+}
+
+// ---------------------------------------------------------
 // Open Food Facts types
 // ---------------------------------------------------------
 
@@ -219,7 +249,10 @@ async function handleBarcodeRequest(req: NextRequest) {
 
     return NextResponse.json(product);
   } catch (error) {
-    console.error("Barcode lookup failed:", error);
+    console.error(
+      "[BARCODE] Lookup failed:",
+      error
+    );
 
     return NextResponse.json(
       {
@@ -285,26 +318,43 @@ function hasValidImageSignature(
 
 async function handleImageRequest(req: NextRequest) {
   try {
+    // -----------------------------------------------------
     // 1. Authenticate user
+    // -----------------------------------------------------
+
+    logScanStage("Starting authentication");
 
     const userId = await authenticateScan(
       req.headers.get("authorization")
     );
 
     if (!userId) {
+      logScanStage("Authentication rejected");
+
       return NextResponse.json(
         { error: "Authentication required" },
         { status: 401 }
       );
     }
 
+    logScanStage("Authentication successful");
+
+    // -----------------------------------------------------
     // 2. Read uploaded image
+    // -----------------------------------------------------
+
+    logScanStage("Reading multipart form data");
 
     let formData: FormData;
 
     try {
       formData = await req.formData();
-    } catch {
+    } catch (error) {
+      logScanError(
+        "Multipart form parsing failed",
+        error
+      );
+
       return NextResponse.json(
         { error: "Invalid multipart form data" },
         { status: 400 }
@@ -314,27 +364,39 @@ async function handleImageRequest(req: NextRequest) {
     const file = formData.get("image");
 
     if (!(file instanceof File)) {
+      logScanStage("Image file missing");
+
       return NextResponse.json(
         { error: "Expected image file" },
         { status: 400 }
       );
     }
 
+    logScanStage("Image file received");
+
+    // -----------------------------------------------------
     // 3. Validate image type
+    // -----------------------------------------------------
 
     if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
+      logScanStage("Unsupported image format");
+
       return NextResponse.json(
         { error: "Unsupported image format" },
         { status: 415 }
       );
     }
 
+    // -----------------------------------------------------
     // 4. Validate image size
+    // -----------------------------------------------------
 
     if (
       file.size === 0 ||
       file.size > MAX_IMAGE_SIZE
     ) {
+      logScanStage("Invalid image size");
+
       return NextResponse.json(
         {
           error: "Image must be between 1 byte and 4 MB",
@@ -343,15 +405,27 @@ async function handleImageRequest(req: NextRequest) {
       );
     }
 
+    logScanStage("Image type and size validated");
+
+    // -----------------------------------------------------
     // 5. Read image bytes
+    // -----------------------------------------------------
+
+    logScanStage("Reading image bytes");
 
     const bytes = new Uint8Array(
       await file.arrayBuffer()
     );
 
+    logScanStage("Image bytes loaded");
+
+    // -----------------------------------------------------
     // 6. Validate file signature
+    // -----------------------------------------------------
 
     if (!hasValidImageSignature(bytes, file.type)) {
+      logScanStage("Image signature validation failed");
+
       return NextResponse.json(
         {
           error:
@@ -361,15 +435,31 @@ async function handleImageRequest(req: NextRequest) {
       );
     }
 
+    logScanStage("Image signature validated");
+
+    // -----------------------------------------------------
     // 7. Calculate exact SHA-256
+    // -----------------------------------------------------
+
+    logScanStage("Calculating image SHA-256");
 
     const exactSha256 = sha256Hex(bytes);
 
+    logScanStage("Image SHA-256 calculated");
+
+    // -----------------------------------------------------
     // 8. Check Supabase cache
+    // -----------------------------------------------------
+
+    logScanStage("Checking image cache");
 
     const cached = await findCachedFood(exactSha256);
 
+    logScanStage("Cache lookup completed");
+
     if (cached) {
+      logScanStage("Cache hit");
+
       return NextResponse.json({
         source: "cache",
         food: cached,
@@ -378,9 +468,17 @@ async function handleImageRequest(req: NextRequest) {
       });
     }
 
+    logScanStage("Cache miss");
+
+    // -----------------------------------------------------
     // 9. Create quota client
+    // -----------------------------------------------------
+
+    logScanStage("Creating quota client");
 
     const quotaClient = createQuotaClient();
+
+    logScanStage("Quota client created");
 
     /*
      * Subscription lookup is not implemented yet.
@@ -392,7 +490,11 @@ async function handleImageRequest(req: NextRequest) {
      * from the client.
      */
 
+    // -----------------------------------------------------
     // 10. Reserve vision quota
+    // -----------------------------------------------------
+
+    logScanStage("Reserving scan quota");
 
     const quota = await reserveVisionScanQuota(
       quotaClient,
@@ -400,7 +502,11 @@ async function handleImageRequest(req: NextRequest) {
       "free"
     );
 
+    logScanStage("Quota reservation completed");
+
     if (!quota.allowed) {
+      logScanStage("Scan quota exceeded");
+
       return NextResponse.json(
         {
           error: "Vision scan quota exceeded",
@@ -411,7 +517,13 @@ async function handleImageRequest(req: NextRequest) {
       );
     }
 
+    logScanStage("Scan quota approved");
+
+    // -----------------------------------------------------
     // 11. Call Gemini Vision
+    // -----------------------------------------------------
+
+    logScanStage("Starting Gemini extraction");
 
     let extraction;
 
@@ -420,9 +532,11 @@ async function handleImageRequest(req: NextRequest) {
         bytes,
         file.type
       );
+
+      logScanStage("Gemini extraction completed");
     } catch (error) {
-      console.error(
-        "Gemini extraction failed:",
+      logScanError(
+        "Gemini extraction failed",
         error
       );
 
@@ -441,19 +555,31 @@ async function handleImageRequest(req: NextRequest) {
       );
     }
 
+    // -----------------------------------------------------
     // 12. Calculate deterministic assessment
+    // -----------------------------------------------------
+
+    logScanStage("Calculating visceral assessment");
 
     const assessment = scoreExtractedFood(
       extraction
     );
 
+    logScanStage("Visceral assessment completed");
+
+    // -----------------------------------------------------
     // 13. Save successful extraction to cache
+    // -----------------------------------------------------
+
+    logScanStage("Saving extraction to cache");
 
     try {
       await saveCachedFood(
         exactSha256,
         extraction
       );
+
+      logScanStage("Cache write completed");
     } catch (error) {
       /*
        * Gemini has already completed.
@@ -461,13 +587,17 @@ async function handleImageRequest(req: NextRequest) {
        * the successful analysis.
        */
 
-      console.error(
-        "Vision cache write failed:",
+      logScanError(
+        "Vision cache write failed",
         error
       );
     }
 
+    // -----------------------------------------------------
     // 14. Return analysis
+    // -----------------------------------------------------
+
+    logScanStage("Returning successful analysis");
 
     return NextResponse.json({
       source: "gemini",
@@ -483,8 +613,8 @@ async function handleImageRequest(req: NextRequest) {
     });
 
   } catch (error) {
-    console.error(
-      "Vision scan failed:",
+    logScanError(
+      "Unhandled vision scan failure",
       error
     );
 
@@ -506,13 +636,11 @@ export async function POST(req: NextRequest) {
     req.headers.get("content-type") ?? "";
 
   // Barcode lookup
-
   if (contentType.includes("application/json")) {
     return handleBarcodeRequest(req);
   }
 
   // Food photo scanning
-
   if (contentType.includes("multipart/form-data")) {
     return handleImageRequest(req);
   }
