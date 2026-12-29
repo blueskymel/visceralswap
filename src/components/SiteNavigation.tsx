@@ -110,16 +110,17 @@ export function SiteNavigation() {
         </div>
       </header>
 
+
       <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-6 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden">
         {links.map((link) => (
           <Link
             key={link.href}
             href={link.href}
-            className={`flex min-h-14 flex-col items-center justify-center gap-1 text-xs font-medium ${
+            className={`flex min-w-0 min-h-14 flex-col items-center justify-center gap-1 overflow-hidden text-[10px] font-medium ${
               isActive(link.href) ? "text-emerald-700" : "text-slate-500"
             }`}
           >
-            <span>
+            <span className="text-base leading-5">
               {link.label === "Home" && "⌂"}
               {link.label === "Progress" && "↗"}
               {link.label === "Groups" && "♧"}
@@ -127,7 +128,9 @@ export function SiteNavigation() {
               {link.label === "Waist Check" && "◉"}
               {link.label === "Account" && "○"}
             </span>
-            {link.label === "Scan Food" ? "Scan" : link.label}
+            <span className="truncate max-w-full px-0.5">
+              {link.label === "Scan Food" ? "Scan" : link.label}
+            </span>
           </Link>
         ))}
       </nav>
