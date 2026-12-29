@@ -15,6 +15,7 @@ import { createQuotaClient } from "@/lib/vision/quota-client";
 
 import {
   reserveVisionScanQuota,
+  type SubscriptionTier,
 } from "@/lib/billing/quota";
 
 export const runtime = "nodejs";
@@ -55,6 +56,40 @@ function logScanError(
         ? error.stack
         : undefined,
   });
+}
+
+// ---------------------------------------------------------
+// Subscription tier resolution
+// ---------------------------------------------------------
+
+/*
+ * Temporary developer VIP access.
+ *
+ * The developer user ID is configured through
+ * DEVELOPER_VIP_USER_ID in Cloudflare.
+ *
+ * Only the authenticated user's ID is used.
+ * Never accept a subscription tier from the client.
+ *
+ * TODO:
+ * Replace this override with database-backed
+ * subscription lookup before public launch.
+ */
+
+function resolveSubscriptionTier(
+  userId: string
+): SubscriptionTier {
+  const developerVipUserId =
+    process.env.DEVELOPER_VIP_USER_ID?.trim();
+
+  if (
+    developerVipUserId &&
+    userId === developerVipUserId
+  ) {
+    return "vip";
+  }
+
+  return "free";
 }
 
 // ---------------------------------------------------------
@@ -480,18 +515,18 @@ async function handleImageRequest(req: NextRequest) {
 
     logScanStage("Quota client created");
 
-    /*
-     * Subscription lookup is not implemented yet.
-     *
-     * All authenticated users are temporarily
-     * treated as free-tier users.
-     *
-     * Never accept the subscription tier directly
-     * from the client.
-     */
+    // -----------------------------------------------------
+    // 10. Resolve subscription tier
+    // -----------------------------------------------------
+
+    const tier = resolveSubscriptionTier(userId);
+
+    logScanStage(
+      `Subscription tier resolved: ${tier}`
+    );
 
     // -----------------------------------------------------
-    // 10. Reserve vision quota
+    // 11. Reserve vision quota
     // -----------------------------------------------------
 
     logScanStage("Reserving scan quota");
@@ -499,7 +534,7 @@ async function handleImageRequest(req: NextRequest) {
     const quota = await reserveVisionScanQuota(
       quotaClient,
       userId,
-      "free"
+      tier
     );
 
     logScanStage("Quota reservation completed");
@@ -520,7 +555,7 @@ async function handleImageRequest(req: NextRequest) {
     logScanStage("Scan quota approved");
 
     // -----------------------------------------------------
-    // 11. Call Gemini Vision
+    // 12. Call Gemini Vision
     // -----------------------------------------------------
 
     logScanStage("Starting Gemini extraction");
@@ -544,6 +579,9 @@ async function handleImageRequest(req: NextRequest) {
        * Automatic refunds are intentionally
        * disabled until individual scan
        * reservations are tracked.
+       *
+       * TODO:
+       * Implement idempotent reservation-based refunds.
        */
 
       return NextResponse.json(
@@ -556,7 +594,7 @@ async function handleImageRequest(req: NextRequest) {
     }
 
     // -----------------------------------------------------
-    // 12. Calculate deterministic assessment
+    // 13. Calculate deterministic assessment
     // -----------------------------------------------------
 
     logScanStage("Calculating visceral assessment");
@@ -568,7 +606,7 @@ async function handleImageRequest(req: NextRequest) {
     logScanStage("Visceral assessment completed");
 
     // -----------------------------------------------------
-    // 13. Save successful extraction to cache
+    // 14. Save successful extraction to cache
     // -----------------------------------------------------
 
     logScanStage("Saving extraction to cache");
@@ -594,7 +632,7 @@ async function handleImageRequest(req: NextRequest) {
     }
 
     // -----------------------------------------------------
-    // 14. Return analysis
+    // 15. Return analysis
     // -----------------------------------------------------
 
     logScanStage("Returning successful analysis");
