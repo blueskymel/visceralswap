@@ -82,14 +82,20 @@ function resolveSubscriptionTier(
   const developerVipUserId =
     process.env.DEVELOPER_VIP_USER_ID?.trim();
 
-  if (
-    developerVipUserId &&
-    userId === developerVipUserId
-  ) {
-    return "vip";
-  }
+  const configured = Boolean(developerVipUserId);
 
-  return "free";
+  const matched =
+    configured &&
+    developerVipUserId === userId;
+
+  // Safe diagnostics: do not log user IDs
+  // or environment variable values.
+  console.log("[SCAN] VIP configuration", {
+    configured,
+    matched,
+  });
+
+  return matched ? "vip" : "free";
 }
 
 // ---------------------------------------------------------
