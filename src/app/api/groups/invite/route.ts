@@ -10,15 +10,22 @@ function getConfig() {
   const resendKey = process.env.RESEND_API_KEY;
   const fromEmail = process.env.RESEND_FROM_EMAIL;
 
-  if (!url || !key || !resendKey || !fromEmail) {
-    throw new Error("Group invitation configuration is missing.");
+  const missing = [
+    !url && "NEXT_PUBLIC_SUPABASE_URL",
+    !key && "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+    !resendKey && "RESEND_API_KEY",
+    !fromEmail && "RESEND_FROM_EMAIL",
+  ].filter(Boolean);
+
+  if (missing.length > 0) {
+    throw new Error(`Missing environment variables: ${missing.join(", ")}`);
   }
 
   return {
-    url: url.replace(/\/$/, ""),
-    key,
-    resendKey,
-    fromEmail,
+    url: url!.replace(/\/$/, ""),
+    key: key!,
+    resendKey: resendKey!,
+    fromEmail: fromEmail!,
   };
 }
 
@@ -45,17 +52,23 @@ function escapeHtml(value: string) {
 }
 
 export async function POST(req: NextRequest) {
+  let stage = "initialisation";
+
   try {
+    stage = "authentication";
+
     const authorization = req.headers.get("authorization");
     const token = authorization?.match(/^Bearer (.+)$/i)?.[1];
     const userId = await authenticateScan(authorization);
 
     if (!token || !userId) {
       return NextResponse.json(
-        { error: "Please sign in first." },
+        { error: "Please sign in first.", stage },
         { status: 401 }
       );
     }
+
+    stage = "reading_request";
 
     const body = await req.json();
 
@@ -71,7 +84,7 @@ export async function POST(req: NextRequest) {
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(groupId)
     ) {
       return NextResponse.json(
-        { error: "Invalid group." },
+        { error: "Invalid group.", stage },
         { status: 400 }
       );
     }
@@ -81,16 +94,30 @@ export async function POST(req: NextRequest) {
       !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
     ) {
       return NextResponse.json(
-        { error: "Enter a valid email address." },
+        { error: "Enter a valid email address.", stage },
         { status: 400 }
       );
     }
 
+    stage = "checking_configuration";
+
     const { url, key, resendKey, fromEmail } = getConfig();
+
     const authHeaders = headers(key, token);
+
+    console.log("[GROUPS] Configuration check", {
+      stage,
+      supabaseUrlPresent: Boolean(url),
+      supabaseAnonKeyPresent: Boolean(key),
+      resendApiKeyPresent: Boolean(resendKey),
+      resendFromEmailPresent: Boolean(fromEmail),
+    });
 
     // Fetch the group using the caller's own access token.
     // RLS ensures only members can read it.
+
+    stage = "looking_up_group";
+
     const groupUrl = new URL(`${url}/rest/v1/activity_groups`);
     groupUrl.searchParams.set("id", `eq.${groupId}`);
     groupUrl.searchParams.set("select", "id,name");
@@ -102,7 +129,11 @@ export async function POST(req: NextRequest) {
     });
 
     if (!groupResponse.ok) {
-      throw new Error("Unable to verify group access.");
+      const detail = await groupResponse.text();
+
+      throw new Error(
+        `Group lookup failed (${groupResponse.status}): ${detail.slice(0, 500)}`
+      );
     }
 
     const groups = await groupResponse.json();
@@ -110,12 +141,15 @@ export async function POST(req: NextRequest) {
 
     if (!group) {
       return NextResponse.json(
-        { error: "Group not found or you do not have access." },
+        { error: "Group not found or you do not have access.", stage },
         { status: 404 }
       );
     }
 
     // Check that the caller is an admin or owner.
+
+    stage = "checking_group_permissions";
+
     const memberUrl = new URL(`${url}/rest/v1/group_members`);
     memberUrl.searchParams.set("group_id", `eq.${groupId}`);
     memberUrl.searchParams.set("user_id", `eq.${userId}`);
@@ -128,7 +162,11 @@ export async function POST(req: NextRequest) {
     });
 
     if (!memberResponse.ok) {
-      throw new Error("Unable to verify group permissions.");
+      const detail = await memberResponse.text();
+
+      throw new Error(
+        `Group permission lookup failed (${memberResponse.status}): ${detail.slice(0, 500)}`
+      );
     }
 
     const members = await memberResponse.json();
@@ -136,10 +174,14 @@ export async function POST(req: NextRequest) {
 
     if (role !== "owner" && role !== "admin") {
       return NextResponse.json(
-        { error: "Only group admins can invite members." },
+        { error: "Only group admins can invite members.", stage },
         { status: 403 }
       );
     }
+
+    // Verify the current user's email.
+
+    stage = "checking_current_user";
 
     const currentUserResponse = await fetch(`${url}/auth/v1/user`, {
       headers: authHeaders,
@@ -147,20 +189,27 @@ export async function POST(req: NextRequest) {
     });
 
     if (!currentUserResponse.ok) {
-      throw new Error("Unable to verify your account.");
+      const detail = await currentUserResponse.text();
+
+      throw new Error(
+        `Current user lookup failed (${currentUserResponse.status}): ${detail.slice(0, 500)}`
+      );
     }
 
     const currentUser = await currentUserResponse.json();
 
     if (currentUser.email?.toLowerCase() === email) {
       return NextResponse.json(
-        { error: "You are already a member of this group." },
+        { error: "You are already a member of this group.", stage },
         { status: 400 }
       );
     }
 
     // Create the invitation through the caller's token.
-    // The database RLS policy independently verifies admin rights.
+    // Database RLS independently verifies admin rights.
+
+    stage = "creating_invitation";
+
     const invitationResponse = await fetch(
       `${url}/rest/v1/group_invitations`,
       {
@@ -181,23 +230,33 @@ export async function POST(req: NextRequest) {
     if (!invitationResponse.ok) {
       const detail = await invitationResponse.text();
 
-      if (invitationResponse.status === 409) {
-        return NextResponse.json(
-          { error: "There is already a pending invitation for this email." },
-          { status: 409 }
-        );
-      }
-
       console.error("[GROUPS] Invitation insert failed", {
+        stage,
         status: invitationResponse.status,
         detail: detail.slice(0, 500),
       });
 
+      if (invitationResponse.status === 409) {
+        return NextResponse.json(
+          {
+            error: "There is already a pending invitation for this email.",
+            stage,
+          },
+          { status: 409 }
+        );
+      }
+
       return NextResponse.json(
-        { error: "Unable to create the invitation." },
+        {
+          error: "Unable to create the invitation.",
+          stage,
+          detail: detail.slice(0, 500),
+        },
         { status: 400 }
       );
     }
+
+    stage = "reading_invitation_response";
 
     const invitations = await invitationResponse.json();
     const invitation = invitations[0];
@@ -207,10 +266,16 @@ export async function POST(req: NextRequest) {
     }
 
     const origin = new URL(req.url).origin;
-    const inviteUrl = `${origin}/groups?invite=${encodeURIComponent(invitation.id)}`;
+
+    const inviteUrl =
+      `${origin}/groups?invite=${encodeURIComponent(invitation.id)}`;
 
     const safeGroupName = escapeHtml(group.name);
     const safeInviteUrl = escapeHtml(inviteUrl);
+
+    // Send the invitation email.
+
+    stage = "sending_invitation_email";
 
     const emailResponse = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -247,6 +312,7 @@ export async function POST(req: NextRequest) {
       const detail = await emailResponse.text();
 
       console.error("[GROUPS] Resend delivery failed", {
+        stage,
         status: emailResponse.status,
         detail: detail.slice(0, 500),
       });
@@ -256,21 +322,42 @@ export async function POST(req: NextRequest) {
           invitationCreated: true,
           invitationId: invitation.id,
           error: "The invitation was created, but its email could not be sent. Please check Resend.",
+          stage,
+          detail: detail.slice(0, 500),
         },
         { status: 502 }
       );
     }
+
+    console.log("[GROUPS] Invitation sent successfully", {
+      stage: "completed",
+      invitationId: invitation.id,
+    });
 
     return NextResponse.json({
       success: true,
       invitationId: invitation.id,
       message: "Invitation sent.",
     });
+
   } catch (error) {
-    console.error("[GROUPS] Invitation failed", error);
+    const details = {
+      stage,
+      errorName: error instanceof Error ? error.name : "UnknownError",
+      errorMessage:
+        error instanceof Error ? error.message : String(error),
+      errorStack:
+        error instanceof Error ? error.stack : undefined,
+    };
+
+    console.error("[GROUPS] Invitation failed", details);
 
     return NextResponse.json(
-      { error: "Unable to send the invitation." },
+      {
+        error: "Unable to send the invitation.",
+        stage,
+        detail: details.errorMessage,
+      },
       { status: 500 }
     );
   }
