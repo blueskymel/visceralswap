@@ -1,18 +1,21 @@
-import { createClient } from "@supabase/supabase-js";
 
-const supabaseUrl =
-  process.env.NEXT_PUBLIC_SUPABASE_URL;
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-const supabaseKey =
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+let supabaseInstance: SupabaseClient | null = null;
 
-if (!supabaseUrl || !supabaseKey) {
-  throw new Error(
-    "Missing Supabase browser configuration"
-  );
+export function getSupabaseBrowserClient(): SupabaseClient {
+  if (supabaseInstance) {
+    return supabaseInstance;
+  }
+
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+  if (!supabaseUrl || !supabaseKey) {
+    throw new Error("Missing Supabase browser configuration");
+  }
+
+  supabaseInstance = createClient(supabaseUrl, supabaseKey);
+
+  return supabaseInstance;
 }
-
-export const supabase = createClient(
-  supabaseUrl,
-  supabaseKey
-);

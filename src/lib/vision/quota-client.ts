@@ -1,8 +1,8 @@
 import type { QuotaSupabaseClient } from "@/lib/billing/quota";
 
 export function createQuotaClient(): QuotaSupabaseClient {
-  const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
   if (!url || !key) {
     throw new Error("Supabase quota configuration missing");
