@@ -36,11 +36,19 @@ export async function getSubscriptionTier(
     cache: "no-store",
   });
 
-  if (!response.ok) {
-    throw new Error(
-      `Subscription lookup failed: HTTP ${response.status}`
-    );
-  }
+if (!response.ok) {
+  const errorBody = await response.text();
+
+  console.error("[SUBSCRIPTION] Supabase lookup failed", {
+    status: response.status,
+    statusText: response.statusText,
+    body: errorBody.slice(0, 1000),
+  });
+
+  throw new Error(
+    `Subscription lookup failed: HTTP ${response.status}`
+  );
+}
 
   const rows = (await response.json()) as Array<{
     tier?: string;
