@@ -153,7 +153,6 @@ export async function saveCachedFood(
 
     body: JSON.stringify({
       exact_sha256: sha256,
-      food_name: extraction.food_name,
       extraction,
     }),
   });
