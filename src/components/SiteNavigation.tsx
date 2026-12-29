@@ -10,6 +10,7 @@ import { getSupabaseBrowserClient } from "@/lib/supabase/browser";
 const links = [
   { href: "/", label: "Home" },
   { href: "/progress", label: "Progress" },
+  { href: "/groups", label: "Groups" },
   { href: "/scan", label: "Scan Food" },
   { href: "/#waist-check", label: "Waist Check" },
   { href: "/account", label: "Account" },
@@ -65,7 +66,7 @@ export function SiteNavigation() {
             VisceralSwap
           </Link>
 
-          <nav className="hidden items-center gap-6 md:flex">
+          <nav className="hidden items-center gap-5 lg:flex">
             {links.map((link) => (
               <Link
                 key={link.href}
@@ -99,7 +100,7 @@ export function SiteNavigation() {
               </>
             ) : (
               <Link
-                href="/login"
+                href={`/login?next=${encodeURIComponent(pathname || "/")}`}
                 className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
               >
                 Sign in
@@ -109,23 +110,22 @@ export function SiteNavigation() {
         </div>
       </header>
 
-      <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] md:hidden">
+      <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-6 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden">
         {links.map((link) => (
           <Link
             key={link.href}
             href={link.href}
             className={`flex min-h-14 flex-col items-center justify-center gap-1 text-xs font-medium ${
-              isActive(link.href)
-                ? "text-emerald-700"
-                : "text-slate-500"
+              isActive(link.href) ? "text-emerald-700" : "text-slate-500"
             }`}
           >
             <span>
               {link.label === "Home" && "⌂"}
+              {link.label === "Progress" && "↗"}
+              {link.label === "Groups" && "♧"}
               {link.label === "Scan Food" && "▣"}
               {link.label === "Waist Check" && "◉"}
               {link.label === "Account" && "○"}
-              {link.label === "Progress" && "↗"}
             </span>
             {link.label === "Scan Food" ? "Scan" : link.label}
           </Link>
