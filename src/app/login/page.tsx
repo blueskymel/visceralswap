@@ -20,10 +20,19 @@ export default function LoginPage() {
     try {
       const supabase = getSupabaseBrowserClient();
 
+    const params = new URLSearchParams(window.location.search);
+    const next = params.get("next") || "/scan";
+
+    // Only allow local paths, not external URLs.
+    const destination =
+      next.startsWith("/") && !next.startsWith("//")
+        ? next
+        : "/scan";
+
       const { error: authError } = await supabase.auth.signInWithOtp({
         email: email.trim(),
         options: {
-          emailRedirectTo: `${window.location.origin}/scan`,
+          emailRedirectTo: `${window.location.origin}${destination}`,
         },
       });
 

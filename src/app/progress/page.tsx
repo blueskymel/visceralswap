@@ -220,7 +220,7 @@ export default function ProgressPage() {
             Sign in to save measurements and track your progress over time.
           </p>
           <Link
-            href="/login"
+            href="/login?next=/progress"
             className="mt-6 inline-block rounded-xl bg-emerald-600 px-5 py-3 font-semibold text-white"
           >
             Sign in
