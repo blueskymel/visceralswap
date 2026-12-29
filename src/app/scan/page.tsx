@@ -10,7 +10,7 @@ export default function ScanPage() {
         </h1>
 
         <p className="mt-3 text-slate-600">
-          Discover what's in your food with
+          Discover what&apos;s in your food with
           AI-assisted nutritional analysis.
         </p>
       </div>

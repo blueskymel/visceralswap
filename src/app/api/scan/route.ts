@@ -620,7 +620,8 @@ async function handleImageRequest(req: NextRequest) {
     try {
       await saveCachedFood(
         exactSha256,
-        extraction
+        extraction,
+        bytes
       );
 
       logScanStage("Cache write completed");

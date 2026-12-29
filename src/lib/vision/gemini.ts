@@ -1,3 +1,6 @@
+
+import { createHash } from "node:crypto";
+
 // ---------------------------------------------------------
 // Food vision extraction types
 // ---------------------------------------------------------
@@ -12,11 +15,9 @@ export type NutritionSource =
 export interface FoodVisionItem {
   food_name: string;
   confidence: FoodConfidence;
-
   quantity: number | null;
   estimated_portion_g: number | null;
   preparation: string | null;
-
   kcal: number | null;
   carbohydrates_g: number | null;
   total_sugar_g: number | null;
@@ -25,10 +26,8 @@ export interface FoodVisionItem {
   sat_fat_g: number | null;
   protein_g: number | null;
   alcohol_g: number | null;
-
   nova_group: 1 | 2 | 3 | 4 | null;
   is_liquid: boolean;
-
   nutrition_source: NutritionSource;
   assumptions: string[];
 }
@@ -36,9 +35,7 @@ export interface FoodVisionItem {
 export interface FoodVisionExtraction {
   food_name: string;
   confidence: FoodConfidence;
-
   estimated_portion_g: number | null;
-
   kcal: number | null;
   total_sugar_g: number | null;
   added_sugar_g: number | null;
@@ -46,17 +43,49 @@ export interface FoodVisionExtraction {
   sat_fat_g: number | null;
   protein_g: number | null;
   alcohol_g: number | null;
-
   nova_group: 1 | 2 | 3 | 4 | null;
   is_liquid: boolean;
-
   assumptions: string[];
-
-  // New optional fields preserve compatibility
-  // with existing cached extractions.
   foods?: FoodVisionItem[];
   multiple_foods_detected?: boolean;
   nutrition_source?: NutritionSource;
+}
+
+// ---------------------------------------------------------
+// Versioned vision cache metadata
+// ---------------------------------------------------------
+
+export const VISION_SCHEMA_VERSION = 1;
+
+export function getVisionModelId(): string {
+  return (
+    process.env.GEMINI_VISION_MODEL ||
+    "gemini-3.5-flash-lite"
+  )
+    .trim()
+    .replace(/^models\//, "");
+}
+
+/**
+ * The prompt hash changes when either the prompt or model changes.
+ * This prevents cache entries from being reused across materially
+ * different extraction configurations.
+ */
+export function getVisionCacheMetadata() {
+  const modelId = getVisionModelId();
+
+  const promptHash = createHash("sha256")
+    .update(PROMPT)
+    .update("\0")
+    .update(modelId)
+    .digest("hex")
+    .slice(0, 16);
+
+  return {
+    schemaVersion: VISION_SCHEMA_VERSION,
+    promptHash,
+    modelId,
+  };
 }
 
 // ---------------------------------------------------------
@@ -253,8 +282,6 @@ function parseNutritionSource(
     return value;
   }
 
-  // Photographic extraction cannot verify
-  // nutritional composition.
   return "unknown";
 }
 
@@ -316,40 +343,25 @@ function parseFoodItem(
   return {
     food_name: foodName,
     confidence: parseConfidence(v.confidence),
-
     quantity: nullableNumber(v.quantity),
-
     estimated_portion_g:
       nullableNumber(v.estimated_portion_g),
-
     preparation: nullableString(v.preparation),
-
     kcal: nullableNumber(v.kcal),
-
     carbohydrates_g:
       nullableNumber(v.carbohydrates_g),
-
     total_sugar_g:
       nullableNumber(v.total_sugar_g),
-
     added_sugar_g:
       nullableNumber(v.added_sugar_g),
-
     fiber_g: nullableNumber(v.fiber_g),
-
     sat_fat_g: nullableNumber(v.sat_fat_g),
-
     protein_g: nullableNumber(v.protein_g),
-
     alcohol_g: nullableNumber(v.alcohol_g),
-
     nova_group: parseNova(v.nova_group),
-
     is_liquid: v.is_liquid === true,
-
     nutrition_source:
       parseNutritionSource(v.nutrition_source),
-
     assumptions: parseAssumptions(v.assumptions),
   };
 }
@@ -423,16 +435,7 @@ function parseExtraction(
   }
 
   const multipleFoods = foods.length > 1;
-
   const assumptions = parseAssumptions(v.assumptions);
-
-  // Preserve the original single-food interface.
-  //
-  // For multiple foods, aggregate nutrition only
-  // when every item has the corresponding value.
-  //
-  // This aggregate represents all visible foods,
-  // NOT necessarily the meal consumed by the user.
 
   return {
     food_name:
@@ -479,8 +482,6 @@ function parseExtraction(
       foods.map((food) => food.alcohol_g)
     ),
 
-    // A mixed group of foods does not necessarily
-    // have one meaningful NOVA classification.
     nova_group:
       foods.length === 1
         ? foods[0].nova_group
@@ -499,7 +500,6 @@ function parseExtraction(
     ].slice(0, 10),
 
     foods,
-
     multiple_foods_detected: multipleFoods,
 
     nutrition_source:
@@ -550,12 +550,7 @@ export async function extractFoodWithGemini(
     );
   }
 
-  const model = (
-    process.env.GEMINI_VISION_MODEL ||
-    "gemini-3.5-flash-lite"
-  )
-    .trim()
-    .replace(/^models\//, "");
+  const model = getVisionModelId();
 
   if (!model) {
     throw new Error(
@@ -567,9 +562,7 @@ export async function extractFoodWithGemini(
     "https://generativelanguage.googleapis.com/v1beta/models/" +
     `${encodeURIComponent(model)}:generateContent`;
 
-  const base64 = Buffer.from(bytes).toString(
-    "base64"
-  );
+  const base64 = Buffer.from(bytes).toString("base64");
 
   console.log(
     "[GEMINI] Request configuration",
@@ -600,12 +593,10 @@ export async function extractFoodWithGemini(
         contents: [
           {
             role: "user",
-
             parts: [
               {
                 text: PROMPT,
               },
-
               {
                 inlineData: {
                   mimeType,
@@ -636,7 +627,6 @@ export async function extractFoodWithGemini(
         "Unknown Gemini API error";
 
       let errorStatus = "UNKNOWN";
-
       let errorCode: number | undefined;
 
       try {

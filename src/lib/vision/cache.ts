@@ -1,166 +1,131 @@
-import type {
-  FoodVisionExtraction,
-} from "./gemini";
 
-// ---------------------------------------------------------
-// Supabase configuration
-// ---------------------------------------------------------
+import type { FoodVisionExtraction } from "./gemini";
+import { getVisionCacheMetadata } from "./gemini";
+import { simpleHash64Signed } from "./hash";
 
-function config() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+function getSupabaseConfig() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
 
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!url || !key) {
+  if (!url || !serviceRoleKey) {
     throw new Error(
-      "Supabase cache configuration is missing"
+      "Vision cache requires NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY",
     );
   }
 
   return {
-    url: url.replace(/\/$/, ""),
-    key,
+    url: url.replace(/\/+$/, ""),
+    serviceRoleKey,
   };
 }
 
-// ---------------------------------------------------------
-// Request headers
-// ---------------------------------------------------------
+function getCacheEndpoint(
+  url: string,
+  query: Record<string, string>,
+): string {
+  const endpoint = new URL(`${url}/rest/v1/food_vision_cache`);
 
-function headers(key: string) {
+  for (const [key, value] of Object.entries(query)) {
+    endpoint.searchParams.set(key, value);
+  }
+
+  return endpoint.toString();
+}
+
+function getHeaders(serviceRoleKey: string): HeadersInit {
   return {
-    apikey: key,
-    Authorization: `Bearer ${key}`,
+    apikey: serviceRoleKey,
+    Authorization: `Bearer ${serviceRoleKey}`,
     "Content-Type": "application/json",
   };
 }
 
-// ---------------------------------------------------------
-// Supabase error handling
-// ---------------------------------------------------------
+/**
+ * Look up an unexpired exact-image cache entry for the current
+ * extraction schema and prompt/model combination.
+ */
+export async function findCachedFood(
+  sha256: string,
+): Promise<FoodVisionExtraction | null> {
+  const { url, serviceRoleKey } = getSupabaseConfig();
+  const metadata = getVisionCacheMetadata();
 
-interface SupabaseError {
-  code?: string;
-  message?: string;
-  details?: string | null;
-  hint?: string | null;
-}
-
-async function handleSupabaseError(
-  response: Response,
-  operation: string
-): Promise<never> {
-  const raw = await response.text();
-
-  let error: SupabaseError = {};
-
-  try {
-    error = JSON.parse(raw) as SupabaseError;
-  } catch {
-    error = {
-      message: "Supabase returned a non-JSON error",
-    };
-  }
-
-  console.error(`[CACHE] ${operation} failed`, {
-    status: response.status,
-    code: error.code,
-    message: error.message,
-    details: error.details,
-    hint: error.hint,
+  const endpoint = getCacheEndpoint(url, {
+    exact_sha256: `eq.${sha256}`,
+    schema_version: `eq.${metadata.schemaVersion}`,
+    prompt_hash: `eq.${metadata.promptHash}`,
+    expires_at: `gt.${new Date().toISOString()}`,
+    select: "payload",
+    limit: "1",
   });
 
-  throw new Error(
-    `${operation} failed: HTTP ${response.status}` +
-      (error.code ? ` (${error.code})` : "")
-  );
-}
-
-// ---------------------------------------------------------
-// Find cached food
-// ---------------------------------------------------------
-
-export async function findCachedFood(
-  sha256: string
-): Promise<FoodVisionExtraction | null> {
-  const { url, key } = config();
-
-  const endpoint = new URL(
-    `${url}/rest/v1/food_vision_cache`
-  );
-
-  endpoint.searchParams.set(
-    "exact_sha256",
-    `eq.${sha256}`
-  );
-
-  endpoint.searchParams.set(
-    "select",
-    "extraction"
-  );
-
-  endpoint.searchParams.set(
-    "limit",
-    "1"
-  );
-
-  const response = await fetch(endpoint.toString(), {
+  const response = await fetch(endpoint, {
     method: "GET",
-    headers: headers(key),
+    headers: getHeaders(serviceRoleKey),
     cache: "no-store",
   });
 
   if (!response.ok) {
-    await handleSupabaseError(
-      response,
-      "Cache lookup"
+    const details = await response.text();
+    throw new Error(
+      `Cache lookup failed: HTTP ${response.status} (${details})`,
     );
   }
 
   const rows = (await response.json()) as Array<{
-    extraction: FoodVisionExtraction | null;
+    payload: FoodVisionExtraction;
   }>;
 
-  return rows[0]?.extraction ?? null;
+  return rows[0]?.payload ?? null;
 }
 
-// ---------------------------------------------------------
-// Save cached food
-// ---------------------------------------------------------
-
+/**
+ * Save an extraction using the database's actual unique key:
+ * (exact_sha256, schema_version, prompt_hash).
+ */
 export async function saveCachedFood(
   sha256: string,
-  extraction: FoodVisionExtraction
+  extraction: FoodVisionExtraction,
+  imageBytes: Uint8Array,
 ): Promise<void> {
-  const { url, key } = config();
+  const { url, serviceRoleKey } = getSupabaseConfig();
+  const metadata = getVisionCacheMetadata();
 
-  const endpoint = new URL(
-    `${url}/rest/v1/food_vision_cache`
-  );
+  const endpoint = getCacheEndpoint(url, {
+    on_conflict: "exact_sha256,schema_version,prompt_hash",
+  });
 
-  endpoint.searchParams.set(
-    "on_conflict",
-    "exact_sha256"
-  );
+  const confidence = {
+    low: 0.4,
+    medium: 0.7,
+    high: 0.95,
+  }[extraction.confidence];
 
-  const response = await fetch(endpoint.toString(), {
+  const body = {
+    exact_sha256: sha256,
+    phash_int64: simpleHash64Signed(imageBytes).toString(),
+    is_liquid: extraction.is_liquid,
+    schema_version: metadata.schemaVersion,
+    prompt_hash: metadata.promptHash,
+    model_id: metadata.modelId,
+    payload: extraction,
+    confidence,
+  };
+
+  const response = await fetch(endpoint, {
     method: "POST",
-
     headers: {
-      ...headers(key),
-      Prefer: "resolution=merge-duplicates",
+      ...getHeaders(serviceRoleKey),
+      Prefer: "resolution=merge-duplicates,return=minimal",
     },
-
-    body: JSON.stringify({
-      exact_sha256: sha256,
-      extraction,
-    }),
+    body: JSON.stringify(body),
+    cache: "no-store",
   });
 
   if (!response.ok) {
-    await handleSupabaseError(
-      response,
-      "Cache write"
+    const details = await response.text();
+    throw new Error(
+      `Cache write failed: HTTP ${response.status} (${details})`,
     );
   }
 }
