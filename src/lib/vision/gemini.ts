@@ -1,3 +1,7 @@
+// ---------------------------------------------------------
+// Food vision extraction types
+// ---------------------------------------------------------
+
 export interface FoodVisionExtraction {
   food_name: string;
   confidence: "low" | "medium" | "high";
@@ -17,6 +21,10 @@ export interface FoodVisionExtraction {
 
   assumptions: string[];
 }
+
+// ---------------------------------------------------------
+// Food recognition prompt
+// ---------------------------------------------------------
 
 const PROMPT = `
 You are a food recognition assistant.
@@ -55,7 +63,13 @@ Rules:
 - Return JSON only.
 `;
 
-function nullableNumber(value: unknown): number | null {
+// ---------------------------------------------------------
+// Numeric validation
+// ---------------------------------------------------------
+
+function nullableNumber(
+  value: unknown
+): number | null {
   if (
     typeof value !== "number" ||
     !Number.isFinite(value) ||
@@ -67,7 +81,13 @@ function nullableNumber(value: unknown): number | null {
   return value;
 }
 
-function parseExtraction(value: unknown): FoodVisionExtraction {
+// ---------------------------------------------------------
+// Parse and validate Gemini response
+// ---------------------------------------------------------
+
+function parseExtraction(
+  value: unknown
+): FoodVisionExtraction {
   if (!value || typeof value !== "object") {
     throw new Error("Invalid AI response");
   }
@@ -124,21 +144,88 @@ function parseExtraction(value: unknown): FoodVisionExtraction {
   };
 }
 
+// ---------------------------------------------------------
+// Gemini error response types
+// ---------------------------------------------------------
+
+interface GeminiApiError {
+  error?: {
+    code?: number;
+    message?: string;
+    status?: string;
+  };
+}
+
+// ---------------------------------------------------------
+// Gemini food extraction
+// ---------------------------------------------------------
+
 export async function extractFoodWithGemini(
   bytes: Uint8Array,
   mimeType: string
 ): Promise<FoodVisionExtraction> {
+  // -------------------------------------------------------
+  // 1. Validate API key
+  // -------------------------------------------------------
+
   const apiKey = process.env.GEMINI_API_KEY;
 
   if (!apiKey) {
-    throw new Error("GEMINI_API_KEY not configured");
+    throw new Error(
+      "GEMINI_API_KEY not configured"
+    );
   }
 
-  const model =
-    process.env.GEMINI_VISION_MODEL ??
-    "gemini-2.5-flash";
+  // -------------------------------------------------------
+  // 2. Resolve Gemini model
+  // -------------------------------------------------------
 
-  const base64 = Buffer.from(bytes).toString("base64");
+  const model = (
+    process.env.GEMINI_VISION_MODEL ||
+    "gemini-2.5-flash"
+  )
+    .trim()
+    .replace(/^models\//, "");
+
+  if (!model) {
+    throw new Error(
+      "GEMINI_VISION_MODEL is empty"
+    );
+  }
+
+  // -------------------------------------------------------
+  // 3. Build Gemini endpoint
+  // -------------------------------------------------------
+
+  const endpoint =
+    "https://generativelanguage.googleapis.com/v1beta/models/" +
+    `${encodeURIComponent(model)}:generateContent`;
+
+  // -------------------------------------------------------
+  // 4. Encode image
+  // -------------------------------------------------------
+
+  const base64 = Buffer.from(bytes).toString(
+    "base64"
+  );
+
+  // -------------------------------------------------------
+  // 5. Log safe request diagnostics
+  // -------------------------------------------------------
+
+  console.log(
+    "[GEMINI] Request configuration",
+    {
+      model,
+      endpoint,
+      mimeType,
+      imageBytes: bytes.length,
+    }
+  );
+
+  // -------------------------------------------------------
+  // 6. Configure timeout
+  // -------------------------------------------------------
 
   const controller = new AbortController();
 
@@ -148,61 +235,195 @@ export async function extractFoodWithGemini(
   );
 
   try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: "POST",
+    // -----------------------------------------------------
+    // 7. Call Gemini API
+    // -----------------------------------------------------
 
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
+    const response = await fetch(endpoint, {
+      method: "POST",
 
-        body: JSON.stringify({
-          contents: [
-            {
-              role: "user",
-              parts: [
-                { text: PROMPT },
-                {
-                  inlineData: {
-                    mimeType,
-                    data: base64,
-                  },
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+
+      body: JSON.stringify({
+        contents: [
+          {
+            role: "user",
+
+            parts: [
+              {
+                text: PROMPT,
+              },
+
+              {
+                inlineData: {
+                  mimeType,
+                  data: base64,
                 },
-              ],
-            },
-          ],
-
-          generationConfig: {
-            temperature: 0,
-            responseMimeType: "application/json",
+              },
+            ],
           },
-        }),
+        ],
 
-        signal: controller.signal,
-      }
-    );
+        generationConfig: {
+          temperature: 0,
+          responseMimeType: "application/json",
+        },
+      }),
+
+      signal: controller.signal,
+    });
+
+    // -----------------------------------------------------
+    // 8. Handle Gemini API errors
+    // -----------------------------------------------------
 
     if (!response.ok) {
+      const errorText = await response.text();
+
+      let errorMessage =
+        "Unknown Gemini API error";
+
+      let errorStatus = "UNKNOWN";
+
+      let errorCode: number | undefined;
+
+      try {
+        const parsed = JSON.parse(
+          errorText
+        ) as GeminiApiError;
+
+        errorMessage =
+          parsed.error?.message ??
+          errorMessage;
+
+        errorStatus =
+          parsed.error?.status ??
+          errorStatus;
+
+        errorCode =
+          parsed.error?.code;
+      } catch {
+        errorMessage =
+          "Gemini returned a non-JSON error response";
+      }
+
+      console.error(
+        "[GEMINI] API request failed",
+        {
+          model,
+          httpStatus: response.status,
+          errorCode,
+          errorStatus,
+          errorMessage,
+        }
+      );
+
       throw new Error(
-        `Gemini request failed: HTTP ${response.status}`
+        `Gemini request failed: HTTP ${response.status}` +
+          ` (${errorStatus})`
       );
     }
+
+    // -----------------------------------------------------
+    // 9. Parse Gemini response
+    // -----------------------------------------------------
 
     const result = await response.json();
 
     const text =
       result.candidates?.[0]?.content?.parts
-        ?.map((p: { text?: string }) => p.text ?? "")
+        ?.map(
+          (part: { text?: string }) =>
+            part.text ?? ""
+        )
         .join("") ?? "";
 
     if (!text) {
-      throw new Error("Gemini returned no food analysis");
+      console.error(
+        "[GEMINI] Empty analysis response",
+        {
+          model,
+          candidateCount:
+            result.candidates?.length ?? 0,
+        }
+      );
+
+      throw new Error(
+        "Gemini returned no food analysis"
+      );
     }
 
-    return parseExtraction(JSON.parse(text));
+    // -----------------------------------------------------
+    // 10. Validate extracted food
+    // -----------------------------------------------------
+
+    let parsedJson: unknown;
+
+    try {
+      parsedJson = JSON.parse(text);
+    } catch {
+      console.error(
+        "[GEMINI] Invalid JSON response",
+        {
+          model,
+          responseLength: text.length,
+        }
+      );
+
+      throw new Error(
+        "Gemini returned invalid JSON"
+      );
+    }
+
+    const extraction =
+      parseExtraction(parsedJson);
+
+    // -----------------------------------------------------
+    // 11. Log successful extraction
+    // -----------------------------------------------------
+
+    console.log(
+      "[GEMINI] Food extraction successful",
+      {
+        model,
+        confidence: extraction.confidence,
+      }
+    );
+
+    return extraction;
+
+  } catch (error) {
+    // -----------------------------------------------------
+    // 12. Handle request timeout
+    // -----------------------------------------------------
+
+    if (
+      error instanceof Error &&
+      error.name === "AbortError"
+    ) {
+      console.error(
+        "[GEMINI] Request timed out",
+        {
+          model,
+          timeoutMs: 25000,
+        }
+      );
+
+      throw new Error(
+        "Gemini request timed out"
+      );
+    }
+
+    throw error;
+
   } finally {
+    // -----------------------------------------------------
+    // 13. Release timeout
+    // -----------------------------------------------------
+
     clearTimeout(timeout);
   }
 }
