@@ -13,10 +13,8 @@ import { scoreExtractedFood } from "@/lib/vision/score";
 import { authenticateScan } from "@/lib/vision/auth";
 import { createQuotaClient } from "@/lib/vision/quota-client";
 
-import {
-  reserveVisionScanQuota,
-  type SubscriptionTier,
-} from "@/lib/billing/quota";
+import { reserveVisionScanQuota } from "@/lib/billing/quota";
+import { getSubscriptionTier } from "@/lib/billing/subscription";
 
 export const runtime = "nodejs";
 
@@ -58,45 +56,6 @@ function logScanError(
   });
 }
 
-// ---------------------------------------------------------
-// Subscription tier resolution
-// ---------------------------------------------------------
-
-/*
- * Temporary developer VIP access.
- *
- * The developer user ID is configured through
- * DEVELOPER_VIP_USER_ID in Cloudflare.
- *
- * Only the authenticated user's ID is used.
- * Never accept a subscription tier from the client.
- *
- * TODO:
- * Replace this override with database-backed
- * subscription lookup before public launch.
- */
-
-function resolveSubscriptionTier(
-  userId: string
-): SubscriptionTier {
-  const developerVipUserId =
-    process.env.DEVELOPER_VIP_USER_ID?.trim();
-
-  const configured = Boolean(developerVipUserId);
-
-  const matched =
-    configured &&
-    developerVipUserId === userId;
-
-  // Safe diagnostics: do not log user IDs
-  // or environment variable values.
-  console.log("[SCAN] VIP configuration", {
-    configured,
-    matched,
-  });
-
-  return matched ? "vip" : "free";
-}
 
 // ---------------------------------------------------------
 // Open Food Facts types
@@ -525,7 +484,7 @@ async function handleImageRequest(req: NextRequest) {
     // 10. Resolve subscription tier
     // -----------------------------------------------------
 
-    const tier = resolveSubscriptionTier(userId);
+    const tier = await getSubscriptionTier(userId);
 
     logScanStage(
       `Subscription tier resolved: ${tier}`
