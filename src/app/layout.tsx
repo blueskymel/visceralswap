@@ -1,6 +1,8 @@
+
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import type { ReactNode } from "react";
+import { SiteNavigation } from "@/components/SiteNavigation";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -15,11 +17,11 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "VisceralSwap — Visceral Fat Impact & Food Swap Tracker",
+    default: "VisceralSwap — Food Impact & Health Tracker",
     template: "%s | VisceralSwap",
   },
   description:
-    "Scan meals, snacks, and drinks to estimate visceral fat impact and find lower-spike swaps.",
+    "Analyse meals with AI-assisted food scanning, understand waist-to-height ratio and explore food choices.",
   applicationName: "VisceralSwap",
   appleWebApp: {
     capable: true,
@@ -29,7 +31,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: "VisceralSwap",
     description:
-      "Track visceral fat load, check waist-to-height risk, and swap high-spike foods before you log.",
+      "Understand food choices and track useful health measurements with VisceralSwap.",
     type: "website",
   },
 };
@@ -49,7 +51,11 @@ export default function RootLayout({ children }: RootLayoutProps) {
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col bg-slate-50 text-slate-900 font-sans">
+        <SiteNavigation />
         {children}
+        <footer className="mt-auto border-t border-slate-200 bg-white px-4 py-6 pb-24 text-center text-xs text-slate-500 md:pb-6">
+          VisceralSwap · Food insights, not medical diagnosis.
+        </footer>
       </body>
     </html>
   );
