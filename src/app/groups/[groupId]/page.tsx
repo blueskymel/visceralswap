@@ -39,9 +39,28 @@ interface ActivityPhoto {
   storage_path: string;
 }
 
+interface ActivityComment {
+  id: string;
+  post_id: string;
+  group_id: string;
+  author_id: string;
+  body: string;
+  created_at: string;
+  author_name: string;
+}
+
+interface ActivityReaction {
+  id: string;
+  post_id: string;
+  user_id: string;
+}
+
 interface ActivityItem extends ActivityPost {
   author_name: string;
   photo_url: string | null;
+  comments: ActivityComment[];
+  reaction_count: number;
+  reacted_by_me: boolean;
 }
 
 const ACTIVITY_LABELS: Record<ActivityType, string> = {
@@ -79,6 +98,12 @@ export default function GroupActivityPage() {
   const [distance, setDistance] = useState("");
   const [notes, setNotes] = useState("");
   const [photo, setPhoto] = useState<File | null>(null);
+  const [commentDrafts, setCommentDrafts] =
+    useState<Record<string, string>>({});
+  const [commentingPost, setCommentingPost] =
+    useState<string | null>(null);
+  const [reactingPost, setReactingPost] =
+    useState<string | null>(null);
 
   const loadActivities = useCallback(async () => {
     const { data: groupData, error: groupError } = await supabase
@@ -109,30 +134,44 @@ export default function GroupActivityPage() {
       return;
     }
 
-    const authorIds = [...new Set(posts.map((post) => post.author_id))];
+    const postIds = posts.map((post) => post.id);
 
-    const { data: profileData, error: profileError } = await supabase
-      .from("user_profiles")
-      .select("id,display_name")
-      .in("id", authorIds);
+    const [
+      { data: profileData, error: profileError },
+      { data: photoData, error: photoError },
+      { data: commentData, error: commentError },
+      { data: reactionData, error: reactionError },
+    ] = await Promise.all([
+      supabase
+        .from("user_profiles")
+        .select("id,display_name"),
+      supabase
+        .from("activity_photos")
+        .select("post_id,storage_path")
+        .in("post_id", postIds),
+      supabase
+        .from("activity_comments")
+        .select("id,post_id,group_id,author_id,body,created_at")
+        .in("post_id", postIds)
+        .order("created_at", { ascending: true }),
+      supabase
+        .from("activity_reactions")
+        .select("id,post_id,user_id")
+        .in("post_id", postIds),
+    ]);
 
     if (profileError) throw profileError;
+    if (photoError) throw photoError;
+    if (commentError) throw commentError;
+    if (reactionError) throw reactionError;
 
+    const profiles = profileData ?? [];
     const profileMap = new Map(
-      (profileData ?? []).map((profile) => [
+      profiles.map((profile) => [
         profile.id,
         profile.display_name,
       ])
     );
-
-    const postIds = posts.map((post) => post.id);
-
-    const { data: photoData, error: photoError } = await supabase
-      .from("activity_photos")
-      .select("post_id,storage_path")
-      .in("post_id", postIds);
-
-    if (photoError) throw photoError;
 
     const photoMap = new Map(
       ((photoData ?? []) as ActivityPhoto[]).map((item) => [
@@ -140,6 +179,34 @@ export default function GroupActivityPage() {
         item.storage_path,
       ])
     );
+
+    const comments = (commentData ?? []) as Omit<
+      ActivityComment,
+      "author_name"
+    >[];
+
+    const reactions = (reactionData ?? []) as ActivityReaction[];
+
+    const commentsByPost = new Map<string, ActivityComment[]>();
+
+    for (const comment of comments) {
+      const existing = commentsByPost.get(comment.post_id) ?? [];
+
+      existing.push({
+        ...comment,
+        author_name: profileMap.get(comment.author_id) || "Member",
+      });
+
+      commentsByPost.set(comment.post_id, existing);
+    }
+
+    const reactionsByPost = new Map<string, ActivityReaction[]>();
+
+    for (const reaction of reactions) {
+      const existing = reactionsByPost.get(reaction.post_id) ?? [];
+      existing.push(reaction);
+      reactionsByPost.set(reaction.post_id, existing);
+    }
 
     const items = await Promise.all(
       posts.map(async (post) => {
@@ -154,16 +221,23 @@ export default function GroupActivityPage() {
           photoUrl = data?.signedUrl ?? null;
         }
 
+        const postReactions = reactionsByPost.get(post.id) ?? [];
+
         return {
           ...post,
           author_name: profileMap.get(post.author_id) || "Member",
           photo_url: photoUrl,
+          comments: commentsByPost.get(post.id) ?? [],
+          reaction_count: postReactions.length,
+          reacted_by_me: postReactions.some(
+            (reaction) => reaction.user_id === session?.user.id
+          ),
         };
       })
     );
 
     setActivities(items);
-  }, [groupId, supabase]);
+  }, [groupId, supabase, session?.user.id]);
 
   useEffect(() => {
     let mounted = true;
@@ -204,17 +278,20 @@ export default function GroupActivityPage() {
 
       setSession(nextSession);
 
-      if (nextSession) {
-        void loadActivities().catch((err) => {
-          if (mounted) {
-            setError(
-              err instanceof Error
-                ? err.message
-                : "Unable to load activities."
-            );
-          }
-        });
+      if (!nextSession) {
+        setActivities([]);
+        return;
       }
+
+      void loadActivities().catch((err) => {
+        if (mounted) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load activities."
+          );
+        }
+      });
     });
 
     return () => {
@@ -341,7 +418,6 @@ export default function GroupActivityPage() {
 
       await loadActivities();
     } catch (err) {
-      // Clean up a partially created post or photo if the upload fails.
       if (uploadedPath) {
         await supabase.storage
           .from("activity-photos")
@@ -362,6 +438,96 @@ export default function GroupActivityPage() {
       );
     } finally {
       setWorking(false);
+    }
+  }
+
+  async function toggleReaction(activity: ActivityItem) {
+    if (!session || reactingPost) return;
+
+    setReactingPost(activity.id);
+    setError("");
+
+    try {
+      if (activity.reacted_by_me) {
+        const { error: deleteError } = await supabase
+          .from("activity_reactions")
+          .delete()
+          .eq("post_id", activity.id)
+          .eq("user_id", session.user.id);
+
+        if (deleteError) throw deleteError;
+      } else {
+        const { error: insertError } = await supabase
+          .from("activity_reactions")
+          .insert({
+            post_id: activity.id,
+            group_id: groupId,
+            user_id: session.user.id,
+            reaction_type: "like",
+          });
+
+        if (insertError) throw insertError;
+      }
+
+      await loadActivities();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to update your reaction."
+      );
+    } finally {
+      setReactingPost(null);
+    }
+  }
+
+  async function addComment(
+    event: FormEvent<HTMLFormElement>,
+    activity: ActivityItem
+  ) {
+    event.preventDefault();
+
+    if (!session || commentingPost) return;
+
+    const body = (commentDrafts[activity.id] ?? "").trim();
+
+    if (!body) return;
+
+    if (body.length > 500) {
+      setError("Comments must be 500 characters or fewer.");
+      return;
+    }
+
+    setCommentingPost(activity.id);
+    setError("");
+    setSuccess("");
+
+    try {
+      const { error: insertError } = await supabase
+        .from("activity_comments")
+        .insert({
+          post_id: activity.id,
+          group_id: groupId,
+          author_id: session.user.id,
+          body,
+        });
+
+      if (insertError) throw insertError;
+
+      setCommentDrafts((current) => ({
+        ...current,
+        [activity.id]: "",
+      }));
+
+      await loadActivities();
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to add your comment."
+      );
+    } finally {
+      setCommentingPost(null);
     }
   }
 
@@ -395,7 +561,7 @@ export default function GroupActivityPage() {
   }
 
   return (
-    <main className="mx-auto w-full max-w-3xl flex-1 space-y-6 px-4 py-10">
+    <main className="mx-auto w-full max-w-3xl flex-1 space-y-6 px-4 py-10 pb-24">
       <div>
         <Link
           href="/groups"
@@ -600,6 +766,88 @@ export default function GroupActivityPage() {
                   className="max-h-[480px] w-full object-cover"
                 />
               )}
+
+              <div className="border-t border-slate-100 px-5 py-4">
+                <button
+                  type="button"
+                  disabled={reactingPost === activity.id}
+                  onClick={() => void toggleReaction(activity)}
+                  aria-pressed={activity.reacted_by_me}
+                  className={`rounded-full px-4 py-2 text-sm font-semibold transition ${
+                    activity.reacted_by_me
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                  }`}
+                >
+                  {activity.reacted_by_me ? "♥ Liked" : "♡ Like"}
+                  {" · "}
+                  {activity.reaction_count}
+                </button>
+
+                <div className="mt-5">
+                  <h4 className="text-sm font-semibold">
+                    Comments ({activity.comments.length})
+                  </h4>
+
+                  {activity.comments.length > 0 && (
+                    <div className="mt-3 space-y-3">
+                      {activity.comments.map((comment) => (
+                        <div
+                          key={comment.id}
+                          className="rounded-xl bg-slate-50 p-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-sm font-semibold text-slate-800">
+                              {comment.author_name}
+                            </span>
+                            <time className="text-xs text-slate-400">
+                              {new Date(comment.created_at).toLocaleString()}
+                            </time>
+                          </div>
+                          <p className="mt-1 whitespace-pre-wrap text-sm text-slate-700">
+                            {comment.body}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <form
+                    onSubmit={(event) => void addComment(event, activity)}
+                    className="mt-3 flex flex-col gap-2 sm:flex-row"
+                  >
+                    <label className="sr-only" htmlFor={`comment-${activity.id}`}>
+                      Write a comment
+                    </label>
+                    <input
+                      id={`comment-${activity.id}`}
+                      type="text"
+                      maxLength={500}
+                      value={commentDrafts[activity.id] ?? ""}
+                      onChange={(event) =>
+                        setCommentDrafts((current) => ({
+                          ...current,
+                          [activity.id]: event.target.value,
+                        }))
+                      }
+                      placeholder="Write a supportive comment..."
+                      className="min-w-0 flex-1 rounded-xl border border-slate-300 px-4 py-2.5 text-sm"
+                    />
+                    <button
+                      type="submit"
+                      disabled={
+                        commentingPost === activity.id ||
+                        !(commentDrafts[activity.id] ?? "").trim()
+                      }
+                      className="rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+                    >
+                      {commentingPost === activity.id
+                        ? "Posting..."
+                        : "Comment"}
+                    </button>
+                  </form>
+                </div>
+              </div>
             </article>
           ))
         )}

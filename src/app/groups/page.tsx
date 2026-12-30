@@ -144,8 +144,6 @@ function GroupsContent() {
   // This works before the invited person has an account.
   useEffect(() => {
     if (!inviteId) {
-      setInvitationPreview(null);
-      setPreviewLoading(false);
       return;
     }
 
@@ -371,7 +369,7 @@ function GroupsContent() {
 
       if (acceptError) throw acceptError;
 
-      setSuccess("You've joined the group!");
+      setSuccess("You&apos;ve joined the group!");
 
       if (session?.user.email) {
         await refresh(session.user.email);
@@ -417,7 +415,7 @@ function GroupsContent() {
               </p>
 
               <h1 className="mt-3 text-2xl font-bold text-slate-900">
-                You're invited!
+                You&apos;re invited!
               </h1>
 
               {previewLoading ? (
@@ -427,7 +425,7 @@ function GroupsContent() {
               ) : invitationPreview ? (
                 <>
                   <p className="mt-4 text-slate-600">
-                    You've been invited to join:
+                    You&apos;ve been invited to join:
                   </p>
 
                   <div className="mt-3 rounded-xl bg-emerald-50 p-4">
@@ -555,7 +553,7 @@ function GroupsContent() {
           {currentInvitation ? (
             <>
               <p className="mt-2 text-sm text-slate-700">
-                You've been invited to join a private VisceralSwap group.
+                You&apos;ve been invited to join a private VisceralSwap group.
               </p>
 
               <button
@@ -676,7 +674,7 @@ function GroupsContent() {
         {groups.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center">
             <h3 className="font-semibold">
-              You haven't joined any groups yet
+              You haven&apos;t joined any groups yet
             </h3>
 
             <p className="mt-2 text-sm text-slate-500">
@@ -728,7 +726,6 @@ function GroupsContent() {
                   </span>
                 </div>
 
-                {/* Open this group's private activity feed. */}
                 <div className="mt-4">
                   <Link
                     href={`/groups/${group.id}`}
