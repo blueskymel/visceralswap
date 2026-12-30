@@ -5,6 +5,16 @@ import { authenticateScan } from "@/lib/vision/auth";
 export const runtime = "nodejs";
 
 function getConfig() {
+    console.log("[GROUPS] Runtime environment diagnostics", {
+  hasResendApiKey: Boolean(process.env.RESEND_API_KEY),
+  hasResendFromEmail: Boolean(process.env.RESEND_FROM_EMAIL),
+  resendFromEmailType: typeof process.env.RESEND_FROM_EMAIL,
+  resendFromEmailLength: process.env.RESEND_FROM_EMAIL?.length ?? null,
+  resendKeys: Object.keys(process.env).filter((key) =>
+    key.toUpperCase().includes("RESEND")
+  ),
+});
+
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   const resendKey = process.env.RESEND_API_KEY;
