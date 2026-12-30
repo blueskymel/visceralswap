@@ -728,6 +728,16 @@ function GroupsContent() {
                   </span>
                 </div>
 
+                {/* Open this group's private activity feed. */}
+                <div className="mt-4">
+                  <Link
+                    href={`/groups/${group.id}`}
+                    className="inline-flex rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700"
+                  >
+                    View group activity
+                  </Link>
+                </div>
+
                 <div className="mt-5 border-t border-slate-100 pt-4">
                   <h4 className="text-sm font-semibold">
                     Members
