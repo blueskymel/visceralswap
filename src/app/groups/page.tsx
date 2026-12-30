@@ -41,6 +41,11 @@ interface GroupInvitation {
   created_at: string;
 }
 
+interface InvitationPreview {
+  group_name: string;
+  expires_at: string;
+}
+
 function GroupsContent() {
   const supabase = getSupabaseBrowserClient();
   const router = useRouter();
@@ -56,6 +61,10 @@ function GroupsContent() {
   const [members, setMembers] = useState<GroupMember[]>([]);
   const [profiles, setProfiles] = useState<SocialProfile[]>([]);
   const [invitations, setInvitations] = useState<GroupInvitation[]>([]);
+
+  const [invitationPreview, setInvitationPreview] =
+    useState<InvitationPreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
 
   const [groupName, setGroupName] = useState("");
   const [groupDescription, setGroupDescription] = useState("");
@@ -131,6 +140,62 @@ function GroupsContent() {
     ]);
   }, [loadGroups, loadInvitations]);
 
+  // Load a limited public preview of an invitation.
+  // This works before the invited person has an account.
+  useEffect(() => {
+    if (!inviteId) {
+      setInvitationPreview(null);
+      setPreviewLoading(false);
+      return;
+    }
+
+    let mounted = true;
+
+    async function loadInvitationPreview() {
+      setPreviewLoading(true);
+      setInvitationPreview(null);
+
+      try {
+        const { data, error: previewError } = await supabase.rpc(
+          "preview_group_invitation",
+          { p_invitation_id: inviteId }
+        );
+
+        if (previewError) throw previewError;
+
+        if (!mounted) return;
+
+        const preview = Array.isArray(data) ? data[0] : null;
+
+        setInvitationPreview(
+          preview
+            ? (preview as InvitationPreview)
+            : null
+        );
+      } catch (err) {
+        console.error(
+          "Unable to load invitation preview:",
+          err instanceof Error ? err.message : err
+        );
+
+        if (mounted) {
+          setInvitationPreview(null);
+        }
+      } finally {
+        if (mounted) {
+          setPreviewLoading(false);
+        }
+      }
+    }
+
+    void loadInvitationPreview();
+
+    return () => {
+      mounted = false;
+    };
+  }, [inviteId, supabase]);
+
+  // Initialise the user's session and listen for authentication changes.
   useEffect(() => {
     let mounted = true;
 
@@ -171,11 +236,13 @@ function GroupsContent() {
 
       if (nextSession?.user.email) {
         void refresh(nextSession.user.email).catch((err) => {
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Unable to load groups."
-          );
+          if (mounted) {
+            setError(
+              err instanceof Error
+                ? err.message
+                : "Unable to load groups."
+            );
+          }
         });
       } else {
         setGroups([]);
@@ -304,13 +371,13 @@ function GroupsContent() {
 
       if (acceptError) throw acceptError;
 
-      router.replace("/groups");
+      setSuccess("You've joined the group!");
 
       if (session?.user.email) {
         await refresh(session.user.email);
       }
 
-      setSuccess("You've joined the group!");
+      router.replace("/groups");
     } catch (err) {
       setError(
         err instanceof Error
@@ -334,6 +401,7 @@ function GroupsContent() {
     );
   }
 
+  // Invitation-specific onboarding for people who are not signed in.
   if (!session) {
     const destination = inviteId
       ? `/groups?invite=${encodeURIComponent(inviteId)}`
@@ -342,19 +410,98 @@ function GroupsContent() {
     return (
       <main className="mx-auto w-full max-w-xl flex-1 px-4 py-12">
         <section className="rounded-2xl border border-slate-200 bg-white p-7">
-          <h1 className="text-2xl font-bold">Your Groups</h1>
+          {inviteId ? (
+            <>
+              <p className="text-sm font-semibold text-emerald-700">
+                PRIVATE GROUP INVITATION
+              </p>
 
-          <p className="mt-3 text-sm text-slate-600">
-            Sign in to create a private group, invite friends and track your
-            health and fitness journey together.
-          </p>
+              <h1 className="mt-3 text-2xl font-bold text-slate-900">
+                You're invited!
+              </h1>
 
-          <Link
-            href={`/login?next=${encodeURIComponent(destination)}`}
-            className="mt-6 inline-block rounded-xl bg-emerald-600 px-5 py-3 font-semibold text-white"
-          >
-            Sign in
-          </Link>
+              {previewLoading ? (
+                <p className="mt-4 text-sm text-slate-500">
+                  Loading your invitation...
+                </p>
+              ) : invitationPreview ? (
+                <>
+                  <p className="mt-4 text-slate-600">
+                    You've been invited to join:
+                  </p>
+
+                  <div className="mt-3 rounded-xl bg-emerald-50 p-4">
+                    <h2 className="text-xl font-semibold text-emerald-900">
+                      {invitationPreview.group_name}
+                    </h2>
+
+                    <p className="mt-1 text-xs text-emerald-800">
+                      Private VisceralSwap group
+                    </p>
+                  </div>
+
+                  <p className="mt-4 text-sm leading-relaxed text-slate-600">
+                    Create your free account or sign in to join your
+                    family and friends. Share activities, encourage
+                    each other and work towards your health and
+                    fitness goals together.
+                  </p>
+
+                  <p className="mt-3 text-xs text-slate-500">
+                    Use the email address that received this
+                    invitation. The invitation expires{" "}
+                    {new Date(
+                      invitationPreview.expires_at
+                    ).toLocaleDateString()}.
+                  </p>
+
+                  <Link
+                    href={`/login?next=${encodeURIComponent(destination)}`}
+                    className="mt-6 inline-block w-full rounded-xl bg-emerald-600 px-5 py-3 text-center font-semibold text-white hover:bg-emerald-700"
+                  >
+                    Create free account and join
+                  </Link>
+
+                  <p className="mt-4 text-center text-xs text-slate-500">
+                    Already have an account? Enter the same email
+                    address to sign in.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="mt-4 text-sm leading-relaxed text-slate-600">
+                    This invitation is unavailable. It may have
+                    expired, already been accepted or been revoked.
+                  </p>
+
+                  <Link
+                    href="/groups"
+                    className="mt-6 inline-block rounded-xl border border-slate-300 px-5 py-3 text-sm font-semibold text-slate-700"
+                  >
+                    Go to Groups
+                  </Link>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <h1 className="text-2xl font-bold text-slate-900">
+                Your Groups
+              </h1>
+
+              <p className="mt-3 text-sm text-slate-600">
+                Sign in to create a private group, invite friends
+                and track your health and fitness journey together.
+              </p>
+
+              <Link
+                href={`/login?next=${encodeURIComponent(destination)}`}
+                className="mt-6 inline-block rounded-xl bg-emerald-600 px-5 py-3 font-semibold text-white"
+              >
+                Sign in
+              </Link>
+            </>
+          )}
         </section>
       </main>
     );
@@ -372,8 +519,8 @@ function GroupsContent() {
         </h1>
 
         <p className="mt-3 max-w-2xl text-slate-600">
-          Create a private space for family and friends to support each other
-          as you work towards your health and fitness goals.
+          Create a private space for family and friends to support
+          each other as you work towards your health and fitness goals.
         </p>
 
         <p className="mt-2 text-sm text-slate-500">
@@ -408,7 +555,7 @@ function GroupsContent() {
           {currentInvitation ? (
             <>
               <p className="mt-2 text-sm text-slate-700">
-                You&apos;ve been invited to join a private VisceralSwap group.
+                You've been invited to join a private VisceralSwap group.
               </p>
 
               <button
@@ -422,8 +569,8 @@ function GroupsContent() {
             </>
           ) : (
             <p className="mt-2 text-sm text-slate-700">
-              This invitation is not available for your signed-in email address,
-              or it has expired or already been accepted.
+              This invitation is not available for your signed-in
+              email address, or it has expired or already been accepted.
             </p>
           )}
         </section>
@@ -448,7 +595,9 @@ function GroupsContent() {
 
                   <p className="mt-1 text-xs text-slate-500">
                     Expires{" "}
-                    {new Date(invitation.expires_at).toLocaleDateString()}
+                    {new Date(
+                      invitation.expires_at
+                    ).toLocaleDateString()}
                   </p>
                 </div>
 
@@ -527,7 +676,7 @@ function GroupsContent() {
         {groups.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center">
             <h3 className="font-semibold">
-              You haven&apos;t joined any groups yet
+              You haven't joined any groups yet
             </h3>
 
             <p className="mt-2 text-sm text-slate-500">
@@ -565,7 +714,9 @@ function GroupsContent() {
 
                     <p className="mt-2 text-xs text-slate-500">
                       Created{" "}
-                      {new Date(group.created_at).toLocaleDateString()}
+                      {new Date(
+                        group.created_at
+                      ).toLocaleDateString()}
                       {" · "}
                       {groupMembers.length}{" "}
                       {groupMembers.length === 1 ? "member" : "members"}
