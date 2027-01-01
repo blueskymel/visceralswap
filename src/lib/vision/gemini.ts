@@ -9,8 +9,14 @@ export type FoodConfidence = "low" | "medium" | "high";
 
 export type NutritionSource =
   | "estimated"
+  | "label"
   | "verified"
   | "unknown";
+
+export interface HealthierSwap {
+  name: string;
+  reason: string;
+}
 
 export interface FoodVisionItem {
   food_name: string;
@@ -30,6 +36,7 @@ export interface FoodVisionItem {
   is_liquid: boolean;
   nutrition_source: NutritionSource;
   assumptions: string[];
+  healthier_swaps?: HealthierSwap[];
 }
 
 export interface FoodVisionExtraction {
@@ -55,7 +62,7 @@ export interface FoodVisionExtraction {
 // Versioned vision cache metadata
 // ---------------------------------------------------------
 
-export const VISION_SCHEMA_VERSION = 1;
+export const VISION_SCHEMA_VERSION = 2;
 
 export function getVisionModelId(): string {
   return (
@@ -94,18 +101,18 @@ export function getVisionCacheMetadata() {
 
 const PROMPT = `
 You are a careful food recognition and nutritional
-estimation assistant.
+estimation assistant for VisceralSwap, an app that helps
+people reduce visceral (belly) fat through better food
+choices.
 
-Analyse the supplied food photograph.
+Analyse the supplied photograph. It may show a meal,
+a drink, a snack, a packaged product, or a nutrition
+information panel.
 
-Your task is to identify distinct foods and estimate
-their nutritional composition when reasonably possible.
-
-IMPORTANT:
-A photograph cannot establish exact ingredients,
-portion weights, recipes or nutritional composition.
-
-Separate visible observations from estimates.
+Your task is to identify distinct foods and give your
+BEST ESTIMATE of their nutritional composition. Users
+rely on an estimate even when the photo is imperfect,
+so always estimate rather than leaving values empty.
 
 Return JSON with exactly this structure:
 
@@ -128,7 +135,10 @@ Return JSON with exactly this structure:
       "nova_group": null,
       "is_liquid": false,
       "nutrition_source": "estimated",
-      "assumptions": []
+      "assumptions": [],
+      "healthier_swaps": [
+        { "name": "string", "reason": "string" }
+      ]
     }
   ],
   "multiple_foods_detected": false,
@@ -137,94 +147,78 @@ Return JSON with exactly this structure:
 
 FOOD IDENTIFICATION RULES:
 
-1. Identify each distinct food or prepared dish.
+1. Identify each distinct food, drink or prepared dish.
 
-2. Do not combine unrelated foods into one item.
-
-3. Keep ingredients belonging to one prepared dish
+2. Keep ingredients belonging to one prepared dish
    together unless they are clearly separate servings.
 
-4. Identify visible quantities when possible.
+3. For packaged products, use the brand and product
+   name visible on the packaging as food_name.
 
-5. Distinguish raw ingredients from prepared meals.
-
-6. Do not assume every visible item will be eaten.
-
-7. Do not invent ingredients that are not visible
-   or reasonably supported by the appearance.
+4. If the photo is unclear, give your most likely
+   identification and set confidence to "low".
 
 PORTION ESTIMATION:
 
-8. Estimate portion weight when reasonable.
+5. Estimate the portion weight (or volume in ml for
+   drinks, treating 1 ml as 1 g) using plates,
+   cutlery, hands, cans and packaging as references.
 
-9. Use visible food quantities and common serving
-   assumptions as reference points.
-
-10. If an estimate is highly uncertain, use null.
-
-11. Explain important assumptions.
+6. If the portion cannot be judged, assume one
+   typical serving and say so in assumptions.
 
 NUTRITION ESTIMATION:
 
-12. Estimate nutritional values for the pictured
-    portion, not automatically per 100 grams.
+7. Estimate nutritional values for the pictured
+   portion (not per 100 g).
 
-13. Use reasonable food-composition assumptions
-    when the food and portion can be identified.
+8. If a nutrition information panel is visible, read
+   the values from it, scale them to the pictured
+   portion, and set nutrition_source to "label".
 
-14. Nutritional estimates must not be presented
-    as measured or verified values.
+9. Otherwise use typical food-composition values for
+   the identified food and portion and set
+   nutrition_source to "estimated".
 
-15. Do not invent precise nutritional measurements.
+10. Provide a numeric best estimate for every
+    nutrient. Use null only when the food itself
+    cannot be identified at all.
 
-16. Return null when a value cannot be
-    reasonably estimated.
+11. Total sugar and added sugar are different.
+    Natural sugars in whole fruit, vegetables and
+    plain milk are not added sugar. Sugar in soft
+    drinks, sweets, sauces, desserts and sweetened
+    products is added sugar. Sugar in fruit juice,
+    honey and syrups also counts as added sugar.
 
-17. Never replace unknown values with zero.
+12. alcohol_g is 0 for non-alcoholic foods.
 
-18. Total sugar and added sugar are different.
+13. Always estimate nova_group (1 unprocessed,
+    2 culinary ingredient, 3 processed,
+    4 ultra-processed).
 
-19. Do not assume all sugar is added sugar.
+14. Record important uncertainty in assumptions,
+    briefly (max 3 per food).
 
-20. Do not assume added sugar is zero unless
-    the available evidence supports that conclusion.
+HEALTHIER SWAPS:
 
-21. Do not infer exact oil, butter, sauce or
-    seasoning quantities from appearance alone.
+15. For every food with notable added sugar, alcohol,
+    saturated fat, refined starch or ultra-processing,
+    suggest up to 2 specific, realistic healthier
+    swaps that would lower visceral fat impact, with a
+    one-sentence reason each. Prefer swaps that keep
+    a similar taste, texture or occasion.
 
-22. NOVA classification must be null when
-    processing level cannot be established.
+16. Use an empty healthier_swaps array for foods that
+    are already a healthy choice.
 
-23. Set nutrition_source to "estimated" when
-    nutritional estimates are provided.
+SAFETY:
 
-24. Set nutrition_source to "unknown" when
-    nutritional composition cannot be estimated.
+17. Do not provide medical diagnoses.
 
-25. Do not use "verified" for values inferred
-    solely from a photograph.
+18. Do not calculate a visceral impact score.
 
-MULTIPLE FOODS:
-
-26. Return one entry per distinct food or dish.
-
-27. Set multiple_foods_detected to true when
-    more than one distinct food is identified.
-
-28. Do not automatically calculate a combined
-    meal from foods that may be stored separately.
-
-SAFETY AND UNCERTAINTY:
-
-29. Explain important uncertainty in assumptions.
-
-30. Do not provide medical diagnoses.
-
-31. Do not calculate a visceral impact score.
-
-32. Return valid JSON only.
-
-33. Do not include Markdown formatting.
+19. Return valid JSON only, without Markdown.
 `;
 
 // ---------------------------------------------------------
@@ -277,6 +271,7 @@ function parseNutritionSource(
 ): NutritionSource {
   if (
     value === "estimated" ||
+    value === "label" ||
     value === "unknown"
   ) {
     return value;
@@ -315,6 +310,26 @@ function parseAssumptions(
     .map((item) => item.trim().slice(0, 500))
     .filter(Boolean)
     .slice(0, 10);
+}
+
+function parseSwaps(value: unknown): HealthierSwap[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value
+    .map((item) => {
+      if (!item || typeof item !== "object") return null;
+      const swap = item as Record<string, unknown>;
+      const name = nullableString(swap.name);
+      if (!name) return null;
+      return {
+        name: name.slice(0, 120),
+        reason: nullableString(swap.reason) ?? "",
+      };
+    })
+    .filter((swap): swap is HealthierSwap => swap !== null)
+    .slice(0, 3);
 }
 
 // ---------------------------------------------------------
@@ -363,6 +378,7 @@ function parseFoodItem(
     nutrition_source:
       parseNutritionSource(v.nutrition_source),
     assumptions: parseAssumptions(v.assumptions),
+    healthier_swaps: parseSwaps(v.healthier_swaps),
   };
 }
 
@@ -502,13 +518,15 @@ function parseExtraction(
     foods,
     multiple_foods_detected: multipleFoods,
 
-    nutrition_source:
-      foods.every(
-        (food) =>
-          food.nutrition_source === "estimated"
-      )
-        ? "estimated"
-        : "unknown",
+    nutrition_source: foods.some(
+      (food) => food.nutrition_source === "label"
+    )
+      ? "label"
+      : foods.every(
+            (food) => food.nutrition_source === "unknown"
+          )
+        ? "unknown"
+        : "estimated",
   };
 }
 

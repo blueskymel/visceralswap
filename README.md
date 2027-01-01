@@ -16,6 +16,16 @@ bun dev
 
 Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
 
+## Food scanning
+
+The scanner (`/scan`) supports food photos, live barcode scanning and typed barcodes.
+
+- **Barcodes** are looked up in [Open Food Facts](https://world.openfoodfacts.org) (no key needed). If a barcode isn't found, the photo falls back to AI analysis.
+- **Photos** are analysed by Gemini. Set `GEMINI_API_KEY` (and optionally `GEMINI_VISION_MODEL`) in `.env.local`.
+- Every result gets a best-effort Visceral Impact Score (missing nutrients are estimated and shown as such), the factors driving the score, and healthier swaps when the score is 35 or higher.
+
+Run the unit tests with `npm test`. Modules imported by tests must use explicit `.ts` extensions (Node's type stripping requires them).
+
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.

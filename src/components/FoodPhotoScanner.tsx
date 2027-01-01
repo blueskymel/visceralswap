@@ -1,100 +1,39 @@
-
 "use client";
 
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
 
-interface FoodAnalysis {
-  source: string;
+import { LiveBarcodeScanner } from "@/components/LiveBarcodeScanner";
+import { ScanResultCard } from "@/components/ScanResultCard";
+import { detectBarcodeInImage } from "@/lib/barcode/detect";
+import { hasValidCheckDigit } from "@/lib/barcode/gtin";
+import { prepareUploadImage } from "@/lib/image/prepare";
+import type { ScanAssessment } from "@/lib/scoring/assessment";
 
-  food?: {
-    food_name: string;
-    confidence: string;
-    estimated_portion_g: number | null;
-    kcal: number | null;
-    assumptions: string[];
-  };
+type Mode = "photo" | "live" | "manual";
 
-  name?: string;
-  barcode?: string;
+class BarcodeNotFoundError extends Error {}
 
-  macros?: {
-    kcal: number;
-    added_sugar_g: number;
-    fiber_g: number;
-    sat_fat_g: number;
-    protein_g: number;
-    alcohol_g: number;
-    nova_group: number;
-    is_liquid: boolean;
-  };
+async function lookupBarcode(barcode: string): Promise<ScanAssessment> {
+  const response = await fetch("/api/scan", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ barcode }),
+  });
 
-  impact?: {
-    score: number;
-    tier: string;
-    flags: string[];
-    scoring_version?: number;
-  } | null;
+  const data = (await response.json()) as ScanAssessment & { error?: string };
 
-  warnings?: string[];
-  status?: string;
-  explanation?: string;
-  error?: string;
-
-  quota?: {
-    remaining: number | null;
-    windowEnd: string;
-  };
-}
-
-const MAX_SIZE = 4 * 1024 * 1024;
-
-function isProductBarcode(value: string): boolean {
-  return /^\d{8,14}$/.test(value);
-}
-
-/**
- * Attempt to decode a product barcode directly
- * from the selected image.
- *
- * This runs locally in the browser.
- */
-async function detectBarcode(
-  file: File
-): Promise<string | null> {
-  const imageUrl = URL.createObjectURL(file);
-
-  try {
-    const image = new Image();
-    image.src = imageUrl;
-
-    await image.decode();
-
-    const { BrowserMultiFormatReader } =
-      await import("@zxing/browser");
-
-    const reader = new BrowserMultiFormatReader();
-
-    try {
-      const result =
-        await reader.decodeFromImageElement(image);
-
-      const barcode = result
-        .getText()
-        .replace(/\s+/g, "");
-
-      return isProductBarcode(barcode)
-        ? barcode
-        : null;
-    } catch {
-      // No readable barcode: continue with Gemini.
-      return null;
-    }
-  } catch {
-    // Barcode decoding unavailable or unsuccessful.
-    return null;
-  } finally {
-    URL.revokeObjectURL(imageUrl);
+  if (response.status === 404) {
+    throw new BarcodeNotFoundError(
+      `Barcode ${barcode} isn't in the Open Food Facts database yet.`
+    );
   }
+
+  if (!response.ok) {
+    throw new Error(data.error || "The product database is temporarily unavailable.");
+  }
+
+  return data;
 }
 
 export function FoodPhotoScanner({
@@ -104,38 +43,38 @@ export function FoodPhotoScanner({
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
 
+  const [mode, setMode] = useState<Mode>("photo");
   const [image, setImage] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
+  const [manualCode, setManualCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState("");
-  const [result, setResult] = useState<FoodAnalysis | null>(null);
+  const [result, setResult] = useState<ScanAssessment | null>(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
-  function selectImage(file?: File) {
+  useEffect(() => {
+    return () => {
+      if (preview) URL.revokeObjectURL(preview);
+    };
+  }, [preview]);
+
+  function reset() {
     setError("");
+    setNotice("");
     setResult(null);
     setStatus("");
+  }
 
-    if (preview) {
-      URL.revokeObjectURL(preview);
-    }
-
-    setPreview(null);
+  function selectImage(file?: File) {
+    reset();
     setImage(null);
+    setPreview(null);
 
     if (!file) return;
 
-    if (
-      !["image/jpeg", "image/png", "image/webp"].includes(
-        file.type
-      )
-    ) {
-      setError("Please select a JPEG, PNG or WebP image.");
-      return;
-    }
-
-    if (file.size === 0 || file.size > MAX_SIZE) {
-      setError("Image must be smaller than 4 MB.");
+    if (!file.type.startsWith("image/")) {
+      setError("Please choose a photo.");
       return;
     }
 
@@ -143,339 +82,243 @@ export function FoodPhotoScanner({
     setPreview(URL.createObjectURL(file));
   }
 
-  async function scanFood() {
+  const runBarcodeLookup = useCallback(async (barcode: string) => {
+    setLoading(true);
+    setError("");
+    setNotice("");
+    setResult(null);
+    setStatus(`Looking up barcode ${barcode}…`);
+
+    try {
+      setResult(await lookupBarcode(barcode));
+    } catch (err) {
+      setError(
+        err instanceof BarcodeNotFoundError
+          ? `${err.message} Take a photo of the product or its nutrition panel and we'll estimate it with AI instead.`
+          : err instanceof Error
+            ? err.message
+            : "Unable to look up this barcode."
+      );
+    } finally {
+      setLoading(false);
+      setStatus("");
+    }
+  }, []);
+
+  const onLiveDetected = useCallback(
+    (barcode: string) => {
+      setMode("photo");
+      void runBarcodeLookup(barcode);
+    },
+    [runBarcodeLookup]
+  );
+
+  async function analysePhoto() {
     if (!image || !accessToken || loading) return;
 
     setLoading(true);
-    setError("");
-    setResult(null);
+    reset();
 
     try {
-      // -------------------------------------------------
-      // 1. Check for a barcode before using Gemini.
-      // -------------------------------------------------
-
-      setStatus("Checking photo for a barcode...");
-
-      const barcode = await detectBarcode(image);
-
-      // -------------------------------------------------
-      // 2. Barcode found: use Open Food Facts.
-      // -------------------------------------------------
+      setStatus("Checking photo for a barcode…");
+      const barcode = await detectBarcodeInImage(image);
 
       if (barcode) {
-        setStatus(
-          `Barcode ${barcode} detected. Looking up product...`
-        );
-
-        const response = await fetch("/api/scan", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ barcode }),
-        });
-
-        const data =
-          (await response.json()) as FoodAnalysis;
-
-        if (response.status === 404) {
-          throw new Error(
-            `Barcode ${barcode} was detected, but the product was not found in Open Food Facts. Try another photo or check the barcode.`
+        setStatus(`Barcode ${barcode} found. Looking up product…`);
+        try {
+          setResult(await lookupBarcode(barcode));
+          return;
+        } catch (err) {
+          if (!(err instanceof BarcodeNotFoundError)) throw err;
+          setNotice(
+            `Barcode ${barcode} isn't in the product database yet, so the photo was analysed with AI instead.`
           );
         }
-
-        if (!response.ok) {
-          throw new Error(
-            data.error ||
-              "The product database is temporarily unavailable."
-          );
-        }
-
-        setResult(data);
-        return;
       }
 
-      // -------------------------------------------------
-      // 3. No barcode: use existing Gemini workflow.
-      // -------------------------------------------------
+      setStatus("Analysing your food with AI…");
 
-      setStatus(
-        "No barcode found. Analysing food with AI..."
-      );
-
+      const upload = await prepareUploadImage(image);
       const formData = new FormData();
-      formData.append("image", image);
+      formData.append("image", upload);
 
       const response = await fetch("/api/scan", {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
+        headers: { Authorization: `Bearer ${accessToken}` },
         body: formData,
       });
 
-      const data =
-        (await response.json()) as FoodAnalysis;
+      const data = (await response.json()) as ScanAssessment & { error?: string };
+
+      if (response.status === 429) {
+        throw new Error("You've used all your AI scans for now. Barcode lookups are still unlimited.");
+      }
 
       if (!response.ok) {
-        throw new Error(
-          data.error || `Scan failed (${response.status})`
-        );
+        throw new Error(data.error || `Scan failed (${response.status})`);
       }
 
       setResult(data);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to analyse food."
-      );
+      setNotice("");
+      setError(err instanceof Error ? err.message : "Unable to analyse food.");
     } finally {
       setLoading(false);
       setStatus("");
     }
   }
 
-  const productName =
-    result?.food?.food_name ?? result?.name;
+  function submitManualCode(event: FormEvent) {
+    event.preventDefault();
+    const code = manualCode.replace(/\D/g, "");
 
-  const isBarcodeResult =
-    result?.source === "open_food_facts";
+    if (!/^\d{8,14}$/.test(code)) {
+      setError("Enter the 8 to 14 digit number printed under the barcode.");
+      return;
+    }
+
+    if (!hasValidCheckDigit(code)) {
+      setError("That number doesn't look like a valid barcode. Please check the digits.");
+      return;
+    }
+
+    void runBarcodeLookup(code);
+  }
+
+  const tabs: Array<{ id: Mode; label: string }> = [
+    { id: "photo", label: "📷 Photo" },
+    { id: "live", label: "▥ Scan barcode" },
+    { id: "manual", label: "⌨️ Type barcode" },
+  ];
 
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-      <div className="mb-5">
-        <h2 className="text-xl font-semibold text-slate-900">
-          Scan Your Food
-        </h2>
-
+    <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+      <div className="mb-4">
+        <h2 className="text-xl font-semibold text-slate-900">Scan Your Food</h2>
         <p className="mt-1 text-sm text-slate-600">
-          Take a photo of your food or packaged product.
-          Barcodes are checked first, followed by AI food
-          recognition when no barcode is detected.
+          Snap any meal, drink or package to get a Visceral Impact Score and healthier swaps.
         </p>
       </div>
 
-      <input
-        ref={inputRef}
-        type="file"
-        accept="image/jpeg,image/png,image/webp"
-        capture="environment"
-        className="hidden"
-        onChange={(e) => {
-          selectImage(e.target.files?.[0]);
-          e.target.value = "";
-        }}
-      />
+      <div role="tablist" className="mb-4 grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1 text-sm">
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={mode === tab.id}
+            onClick={() => {
+              setMode(tab.id);
+              setError("");
+            }}
+            className={`rounded-lg px-2 py-2 font-medium ${
+              mode === tab.id ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
 
-      <button
-        type="button"
-        onClick={() => inputRef.current?.click()}
-        className="w-full rounded-xl bg-emerald-600 px-5 py-4 font-semibold text-white hover:bg-emerald-700"
-      >
-        📷 Take or Upload Food Photo
-      </button>
-
-      {preview && (
-        <div className="mt-5">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={preview}
-            alt="Selected food"
-            className="max-h-72 w-full rounded-xl object-contain"
+      {mode === "photo" && (
+        <>
+          <input
+            ref={inputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            className="hidden"
+            onChange={(event) => {
+              selectImage(event.target.files?.[0]);
+              event.target.value = "";
+            }}
           />
-        </div>
+
+          <button
+            type="button"
+            onClick={() => inputRef.current?.click()}
+            className="w-full rounded-xl bg-emerald-600 px-5 py-4 font-semibold text-white hover:bg-emerald-700"
+          >
+            {image ? "📷 Use a different photo" : "📷 Take or upload a food photo"}
+          </button>
+
+          {preview && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={preview} alt="Selected food" className="mt-4 max-h-72 w-full rounded-xl object-contain" />
+          )}
+
+          {!accessToken && (
+            <p className="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">Sign in to analyse food photos.</p>
+          )}
+
+          {image && (
+            <button
+              type="button"
+              disabled={loading || !accessToken}
+              onClick={analysePhoto}
+              className="mt-4 w-full rounded-xl bg-slate-900 px-5 py-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {loading ? status || "Processing…" : "Analyse food"}
+            </button>
+          )}
+
+          <p className="mt-3 text-xs text-slate-500">
+            Tip: for packaged food, include the barcode or nutrition panel in the photo for the most accurate score.
+          </p>
+        </>
       )}
 
-      {!accessToken && (
-        <p className="mt-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
-          Sign in to analyse food photos.
-        </p>
+      {mode === "live" && (
+        <LiveBarcodeScanner onDetected={onLiveDetected} onClose={() => setMode("photo")} />
       )}
 
-      {image && (
-        <button
-          type="button"
-          disabled={loading || !accessToken}
-          onClick={scanFood}
-          className="mt-4 w-full rounded-xl bg-slate-900 px-5 py-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {loading ? status || "Processing..." : "Analyse Food"}
-        </button>
+      {mode === "manual" && (
+        <form onSubmit={submitManualCode} className="flex gap-2">
+          <input
+            inputMode="numeric"
+            autoComplete="off"
+            placeholder="Number under the barcode"
+            value={manualCode}
+            onChange={(event) => setManualCode(event.target.value)}
+            className="min-w-0 flex-1 rounded-xl border border-slate-300 px-4 py-3 text-lg tracking-wider"
+            aria-label="Barcode number"
+          />
+          <button
+            type="submit"
+            disabled={loading}
+            className="rounded-xl bg-slate-900 px-5 py-3 font-semibold text-white disabled:opacity-50"
+          >
+            Look up
+          </button>
+        </form>
       )}
+
+      {loading && !(mode === "photo" && image) && (
+        <p className="mt-4 animate-pulse text-sm text-slate-600">{status || "Processing…"}</p>
+      )}
+
+      {notice && <p className="mt-4 rounded-xl bg-sky-50 p-3 text-sm text-sky-900">{notice}</p>}
 
       {error && (
-        <p
-          role="alert"
-          className="mt-4 rounded-xl bg-red-50 p-3 text-sm text-red-800"
-        >
+        <p role="alert" className="mt-4 rounded-xl bg-red-50 p-3 text-sm text-red-800">
           {error}
         </p>
       )}
 
-      {result && productName && (
-        <div
-          aria-live="polite"
-          className="mt-6 space-y-4 rounded-xl border border-emerald-200 bg-emerald-50 p-5"
-        >
-          <div>
-            <p className="text-xs font-semibold uppercase text-emerald-700">
-              {isBarcodeResult
-                ? "Product identified by barcode"
-                : "Food identified"}
-            </p>
-
-            <h3 className="text-xl font-bold text-slate-900">
-              {productName}
-            </h3>
-
-            {isBarcodeResult && result.barcode && (
-              <p className="mt-1 text-sm text-slate-600">
-                Barcode: {result.barcode}
-              </p>
-            )}
-
-            {result.food && (
-              <p className="mt-1 text-sm text-slate-600">
-                Confidence: {result.food.confidence}
-              </p>
-            )}
-          </div>
-
-          {isBarcodeResult && result.macros && (
-            <div className="rounded-lg bg-white p-4">
-              <h4 className="mb-3 text-sm font-semibold text-slate-800">
-                Product nutrition per 100g
-              </h4>
-
-              <div className="grid grid-cols-2 gap-3 text-sm">
-                <div>
-                  <p className="text-slate-500">Energy</p>
-                  <p className="font-semibold">
-                    {result.macros.kcal} kcal
-                  </p>
-                </div>
-
-                <div>
-                  <p className="text-slate-500">Sugars</p>
-                  <p className="font-semibold">
-                    {result.macros.added_sugar_g} g
-                  </p>
-                </div>
-
-                <div>
-                  <p className="text-slate-500">Fibre</p>
-                  <p className="font-semibold">
-                    {result.macros.fiber_g} g
-                  </p>
-                </div>
-
-                <div>
-                  <p className="text-slate-500">
-                    Saturated fat
-                  </p>
-                  <p className="font-semibold">
-                    {result.macros.sat_fat_g} g
-                  </p>
-                </div>
-
-                <div>
-                  <p className="text-slate-500">Protein</p>
-                  <p className="font-semibold">
-                    {result.macros.protein_g} g
-                  </p>
-                </div>
-
-                <div>
-                  <p className="text-slate-500">Alcohol</p>
-                  <p className="font-semibold">
-                    {result.macros.alcohol_g} g
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {result.food?.kcal !== null &&
-            result.food?.kcal !== undefined && (
-              <p className="text-sm text-slate-700">
-                Estimated energy: {result.food.kcal} kcal
-              </p>
-            )}
-
-          {result.impact && (
-            <div className="rounded-lg bg-white p-4">
-              <p className="text-sm text-slate-600">
-                {isBarcodeResult
-                  ? "Visceral Impact Score (per 100g)"
-                  : "Estimated Visceral Impact Score"}
-              </p>
-
-              <p className="text-3xl font-bold text-slate-900">
-                {result.impact.score}/100
-              </p>
-
-              <p className="text-sm capitalize text-slate-600">
-                {result.impact.tier}
-              </p>
-            </div>
-          )}
-
-          {result.food?.assumptions &&
-            result.food.assumptions.length > 0 && (
-              <div>
-                <h4 className="text-sm font-semibold text-slate-800">
-                  Analysis assumptions
-                </h4>
-
-                <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-600">
-                  {result.food.assumptions.map(
-                    (item, index) => (
-                      <li key={index}>{item}</li>
-                    )
-                  )}
-                </ul>
-              </div>
-            )}
-
-          {result.warnings &&
-            result.warnings.length > 0 && (
-              <div>
-                <h4 className="text-sm font-semibold text-slate-800">
-                  Data notes
-                </h4>
-
-                <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-600">
-                  {result.warnings.map(
-                    (item, index) => (
-                      <li key={index}>{item}</li>
-                    )
-                  )}
-                </ul>
-              </div>
-            )}
-
-          {result.explanation && (
-            <p className="text-sm text-slate-600">
-              {result.explanation}
-            </p>
-          )}
-
-          {result.quota && (
-            <p className="text-xs text-slate-500">
-              Scans remaining:{" "}
-              {result.quota.remaining ?? "Unlimited"}
-            </p>
-          )}
-        </div>
+      {result && (
+        <ScanResultCard
+          key={`${result.source}-${result.barcode ?? result.name}`}
+          result={result}
+          onLookupBarcode={(barcode) => {
+            window.scrollTo({ top: 0, behavior: "smooth" });
+            void runBarcodeLookup(barcode);
+          }}
+        />
       )}
 
       <p className="mt-4 text-xs leading-relaxed text-slate-500">
-        AI estimates and product database information may
-        be incomplete or inaccurate. Barcode nutrition
-        values are generally reported per 100g. This is
-        not a medical assessment.
+        Scores are estimates from AI and product databases and may be inaccurate. This is a dietary guide, not a
+        medical assessment.
       </p>
     </section>
   );

@@ -1,226 +1,91 @@
-import { computeVisceralScore } from "@/lib/scoring/visceral";
+import {
+  interpretImpactScore,
+  lowestConfidence,
+  mealSwaps,
+  scoreFood,
+  scoreMeal,
+} from "@/lib/scoring/assessment";
+import type { ScanAssessment } from "@/lib/scoring/assessment";
 
 import type {
   FoodVisionExtraction,
   FoodVisionItem,
 } from "./gemini";
 
-// ---------------------------------------------------------
-// Score interpretation
-// ---------------------------------------------------------
-
-export type ImpactCategory =
-  | "low"
-  | "moderate"
-  | "high"
-  | "severe";
-
-export interface ImpactInterpretation {
-  category: ImpactCategory;
-  label: string;
-  meaning: string;
-  recommendation: string;
-}
-
-// ---------------------------------------------------------
-// Interpret a numerical impact score
-// ---------------------------------------------------------
-
-export function interpretImpactScore(
-  score: number
-): ImpactInterpretation {
-  if (score <= 34) {
-    return {
-      category: "low",
-      label: "Low estimated impact",
-
-      meaning:
-        "This food has a relatively low impact score under the VisceralSwap scoring model. Lower scores indicate a more favourable nutritional profile according to the factors assessed.",
-
-      recommendation:
-        "Generally a more favourable option within this scoring system. Portion size and overall dietary pattern still matter.",
-    };
-  }
-
-  if (score <= 64) {
-    return {
-      category: "moderate",
-      label: "Moderate estimated impact",
-
-      meaning:
-        "This food has a moderate impact score under the VisceralSwap scoring model. Some nutritional characteristics contribute to a higher score.",
-
-      recommendation:
-        "Consider portion size, added sugar, saturated fat and fibre content when comparing alternatives.",
-    };
-  }
-
-  if (score <= 84) {
-    return {
-      category: "high",
-      label: "High estimated impact",
-
-      meaning:
-        "This food has a high impact score under the VisceralSwap scoring model. Its estimated nutritional characteristics are less favourable according to the factors assessed.",
-
-      recommendation:
-        "Consider a smaller portion or an alternative with a more favourable nutritional profile.",
-    };
-  }
-
-  return {
-    category: "severe",
-    label: "Very high estimated impact",
-
-    meaning:
-      "This food has a very high impact score under the VisceralSwap scoring model. Several assessed nutritional characteristics may contribute to the result.",
-
-    recommendation:
-      "Consider alternatives with lower added sugar, saturated fat or alcohol content, depending on the factors driving the score.",
-  };
-}
-
-// ---------------------------------------------------------
-// Individual food scoring
-// ---------------------------------------------------------
-
-function scoreSingleFood(
-  food: FoodVisionItem
-) {
-  const required = [
-    food.kcal,
-    food.added_sugar_g,
-    food.fiber_g,
-    food.sat_fat_g,
-    food.protein_g,
-    food.alcohol_g,
-    food.nova_group,
-  ];
-
-  if (required.some((value) => value === null)) {
-    return {
-      impact: null,
-      status: "insufficient_data" as const,
-
-      interpretation: null,
-
-      explanation:
-        "Some nutritional information needed for the VisceralSwap score is unavailable. The food has been identified, but a reliable numerical score cannot be calculated from the available estimates.",
-    };
-  }
-
-  const macros = {
-    kcal: food.kcal!,
-    added_sugar_g: food.added_sugar_g!,
-    fiber_g: food.fiber_g!,
-    sat_fat_g: food.sat_fat_g!,
-    protein_g: food.protein_g!,
-    alcohol_g: food.alcohol_g!,
-    nova_group: food.nova_group!,
-    is_liquid: food.is_liquid,
-  };
-
-  const impact = computeVisceralScore(macros);
-
-  const interpretation =
-    interpretImpactScore(impact.score);
-
-  return {
-    impact,
-    status: "estimated" as const,
-    interpretation,
-
-    explanation:
-      `Impact score ${impact.score}/100: ` +
-      interpretation.meaning +
-      " This is a model-based dietary comparison, not a measurement of visceral fat or a clinical risk assessment.",
-  };
-}
-
-// ---------------------------------------------------------
-// Public scoring function
-// ---------------------------------------------------------
-
-export function scoreExtractedFood(
+function itemsFromExtraction(
   food: FoodVisionExtraction
-) {
-  // -------------------------------------------------------
-  // Multiple-food support
-  // -------------------------------------------------------
-
-  if (
-    Array.isArray(food.foods) &&
-    food.foods.length > 1
-  ) {
-    const foodScores = food.foods.map(
-      (item) => ({
-        food_name: item.food_name,
-        confidence: item.confidence,
-        estimated_portion_g:
-          item.estimated_portion_g,
-        nutrition_source: item.nutrition_source,
-
-        ...scoreSingleFood(item),
-      })
-    );
-
-    return {
-      impact: null,
-
-      status: "multiple_foods" as const,
-
-      interpretation: null,
-
-      foodScores,
-
-      explanation:
-        "Multiple foods were identified. Each food has been assessed separately where sufficient nutritional information is available. Select the foods actually consumed before calculating a combined meal score.",
-    };
+): FoodVisionItem[] {
+  if (Array.isArray(food.foods) && food.foods.length > 0) {
+    return food.foods;
   }
 
-  // -------------------------------------------------------
-  // Single-food support
-  // -------------------------------------------------------
-
-  const item: FoodVisionItem =
-    food.foods?.[0] ?? {
+  // Legacy single-food payloads.
+  return [
+    {
       food_name: food.food_name,
       confidence: food.confidence,
-
       quantity: null,
-
-      estimated_portion_g:
-        food.estimated_portion_g,
-
+      estimated_portion_g: food.estimated_portion_g,
       preparation: null,
-
       kcal: food.kcal,
-
       carbohydrates_g: null,
-
-      total_sugar_g:
-        food.total_sugar_g,
-
-      added_sugar_g:
-        food.added_sugar_g,
-
+      total_sugar_g: food.total_sugar_g,
+      added_sugar_g: food.added_sugar_g,
       fiber_g: food.fiber_g,
-
       sat_fat_g: food.sat_fat_g,
-
       protein_g: food.protein_g,
-
       alcohol_g: food.alcohol_g,
-
       nova_group: food.nova_group,
-
       is_liquid: food.is_liquid,
-
-      nutrition_source:
-        food.nutrition_source ?? "unknown",
-
+      nutrition_source: food.nutrition_source ?? "unknown",
       assumptions: food.assumptions,
-    };
+    },
+  ];
+}
 
-  return scoreSingleFood(item);
+/**
+ * Build a best-effort assessment from an AI extraction. Missing nutrients
+ * are estimated rather than blocking the score; the confidence level and
+ * notes make the uncertainty visible to the user.
+ */
+export function scoreExtractedFood(
+  food: FoodVisionExtraction,
+  source: "gemini" | "cache"
+): ScanAssessment {
+  const items = itemsFromExtraction(food);
+  const foods = items.map((item) => scoreFood(item));
+  const multiple = foods.length > 1;
+
+  const impact = scoreMeal(foods)!;
+
+  const assumptions = [
+    ...food.assumptions.filter(
+      (note) => !note.startsWith("Multiple foods were detected")
+    ),
+    ...items.flatMap((item) =>
+      item.assumptions.map((note) =>
+        multiple ? `${item.food_name}: ${note}` : note
+      )
+    ),
+  ];
+
+  return {
+    source,
+    status: multiple ? "multiple_foods" : "estimated",
+    name: foods.map((item) => item.food_name).join(" + "),
+    impact,
+    score_confidence: lowestConfidence(
+      foods.map((item) => item.score_confidence)
+    ),
+    interpretation: interpretImpactScore(impact.score),
+    foods,
+    swaps: mealSwaps(foods),
+    assumptions: Array.from(new Set(assumptions)).slice(0, 12),
+    warnings: [],
+    explanation:
+      (multiple
+        ? "Score for the whole plate, assuming everything pictured is eaten. Untick anything you didn't eat. "
+        : "") +
+      "Nutrition is estimated from the photo for the pictured portion. This is a dietary guide, not a medical assessment.",
+  };
 }

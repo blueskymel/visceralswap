@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { computeVisceralScore, computeWaistToHeightRatio } from "./visceral";
+import { computeVisceralScore, computeWaistToHeightRatio } from "./visceral.ts";
 
 test("0-calorie diet soda stays low visceral risk", () => {
   const res = computeVisceralScore({
@@ -63,6 +63,20 @@ test("alcohol triggers alcohol_lock and severe tier", () => {
   });
   assert.ok(res.flags.includes("alcohol_lock"));
   assert.equal(res.tier, "severe");
+});
+
+test("a single beer scores high", () => {
+  const res = computeVisceralScore({
+    kcal: 140,
+    added_sugar_g: 0,
+    fiber_g: 0,
+    sat_fat_g: 0,
+    protein_g: 1,
+    alcohol_g: 13,
+    nova_group: 3,
+    is_liquid: true,
+  });
+  assert.equal(res.tier, "high");
 });
 
 test("waist-to-height ratio threshold math", () => {

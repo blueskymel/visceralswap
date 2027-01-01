@@ -21,11 +21,30 @@ export interface VisceralScoringInput {
   is_liquid: boolean;
 }
 
+export type ScoreDriverFactor =
+  | "baseline"
+  | "alcohol"
+  | "added_sugar"
+  | "processing"
+  | "saturated_fat"
+  | "refined_carbs"
+  | "fiber"
+  | "protein"
+  | "zero_cal_cap";
+
+/** Points a factor added to (positive) or removed from (negative) the score. */
+export interface ScoreDriver {
+  factor: ScoreDriverFactor;
+  label: string;
+  points: number;
+}
+
 export interface VisceralScoreResult {
   score: number; // 0..100
   tier: VisceralTier;
   flags: VisceralFlag[];
   scoring_version: number;
+  drivers: ScoreDriver[];
 }
 
 export type WaistRiskCategory =

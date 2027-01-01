@@ -1,4 +1,6 @@
 import type {
+  ScoreDriver,
+  ScoreDriverFactor,
   VisceralFlag,
   VisceralScoreResult,
   VisceralScoringInput,
@@ -7,7 +9,7 @@ import type {
   WaistToHeightResult,
 } from "./types";
 
-export const SCORING_VERSION = 1;
+export const SCORING_VERSION = 2;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -42,18 +44,34 @@ export function computeVisceralScore(
   const nova = input.nova_group;
 
   const flags = new Set<VisceralFlag>();
+  const drivers: ScoreDriver[] = [];
   let raw = 8; // baseline metabolic floor
 
-  // 1. Alcohol ("fat-storage lock" in liver)
+  const addDriver = (
+    factor: ScoreDriverFactor,
+    label: string,
+    points: number
+  ) => {
+    raw += points;
+    drivers.push({ factor, label, points });
+  };
+
+  drivers.push({ factor: "baseline", label: "Baseline", points: raw });
+
+  // 1. Alcohol ("fat-storage lock" in liver): one drink scores high, two severe
   if (alcohol > 0) {
     flags.add("alcohol_lock");
-    raw += Math.min(42, alcohol * 2.6 + 18);
+    addDriver("alcohol", "Alcohol", Math.min(70, alcohol * 3 + 20));
   }
 
   // 2. Added sugar & liquid fructose penalty
   if (sugar > 0) {
     const sugarPoints = isLiquid ? sugar * 2.4 : sugar * 1.35;
-    raw += Math.min(45, sugarPoints);
+    addDriver(
+      "added_sugar",
+      isLiquid ? "Liquid sugar" : "Added sugar",
+      Math.min(45, sugarPoints)
+    );
     if (isLiquid && sugar >= 8) {
       flags.add("liquid_fructose");
     } else if (sugar >= 12) {
@@ -64,38 +82,40 @@ export function computeVisceralScore(
   // 3. NOVA ultra-processed signal
   if (nova === 4) {
     flags.add("ultra_processed_nova4");
-    raw += isLiquid ? 10 : 14;
+    addDriver("processing", "Ultra-processed", isLiquid ? 10 : 14);
   } else if (nova === 3) {
-    raw += 5;
+    addDriver("processing", "Processed", 5);
   }
 
   // 4. Saturated fat (moderate weight; less dominant than alcohol/fructose)
   if (satFat > 0) {
-    raw += Math.min(18, satFat * 1.1);
+    addDriver("saturated_fat", "Saturated fat", Math.min(18, satFat * 1.1));
   }
 
   // 5. Fiber buffer credit (whole-plant foods)
   if (fiber >= 3 && !isLiquid) {
     flags.add("fiber_buffer_credit");
-    raw -= Math.min(18, fiber * 2.2);
+    addDriver("fiber", "Fibre", -Math.min(18, fiber * 2.2));
   }
 
   // 6. Protein satiety credit (solid meals)
   if (protein >= 12 && !isLiquid) {
     flags.add("protein_satiety_credit");
-    raw -= Math.min(14, (protein - 10) * 0.45);
+    addDriver("protein", "Protein", -Math.min(14, (protein - 10) * 0.45));
   }
 
   // 7. High-calorie low-fiber / refined-carb check (when sugar wasn't explicitly high)
   if (!isLiquid && kcal >= 250 && fiber < 2 && sugar < 6) {
     flags.add("refined_carb_no_fiber");
-    raw += 8;
+    addDriver("refined_carbs", "Energy-dense, low fibre", 8);
   }
 
   // 8. Zero-calorie beverage edge case
   if (isLiquid && kcal <= 5 && sugar === 0 && alcohol === 0) {
     flags.add("zero_cal_beverage");
-    raw = Math.min(raw, 16);
+    if (raw > 16) {
+      addDriver("zero_cal_cap", "Zero-calorie drink", 16 - raw);
+    }
   }
 
   const score = Math.round(clamp(raw, 0, 100));
@@ -104,6 +124,10 @@ export function computeVisceralScore(
     tier: tierFromScore(score),
     flags: Array.from(flags),
     scoring_version: SCORING_VERSION,
+    drivers: drivers.map((driver) => ({
+      ...driver,
+      points: Math.round(driver.points * 10) / 10,
+    })),
   };
 }
 

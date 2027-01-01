@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { computeVisceralScore } from "@/lib/scoring/visceral";
+import {
+  assessProduct,
+  isValidBarcode,
+  lookupProduct,
+} from "@/lib/food/openfoodfacts";
 import { sha256Hex } from "@/lib/vision/hash";
 
 import {
@@ -58,148 +62,6 @@ function logScanError(
 
 
 // ---------------------------------------------------------
-// Open Food Facts types
-// ---------------------------------------------------------
-
-interface OpenFoodFactsResponse {
-  status: number;
-
-  product?: {
-    product_name?: string;
-    nova_group?: number;
-    categories_tags?: string[];
-
-    nutriments?: {
-      "energy-kcal_100g"?: number;
-      sugars_100g?: number;
-      fiber_100g?: number;
-      "saturated-fat_100g"?: number;
-      proteins_100g?: number;
-      alcohol_100g?: number;
-    };
-  };
-}
-
-// ---------------------------------------------------------
-// Barcode validation
-// ---------------------------------------------------------
-
-function isValidBarcode(barcode: string): boolean {
-  return /^\d{8,14}$/.test(barcode);
-}
-
-// ---------------------------------------------------------
-// Open Food Facts lookup
-// ---------------------------------------------------------
-
-async function lookupOpenFoodFacts(barcode: string) {
-  const url =
-    "https://world.openfoodfacts.org/api/v2/product/" +
-    `${encodeURIComponent(barcode)}.json`;
-
-  const response = await fetch(url, {
-    next: {
-      revalidate: 86400,
-    },
-  });
-
-  if (!response.ok) {
-    throw new Error(
-      `Open Food Facts returned HTTP ${response.status}`
-    );
-  }
-
-  const json =
-    (await response.json()) as OpenFoodFactsResponse;
-
-  if (json.status !== 1 || !json.product) {
-    return null;
-  }
-
-  const product = json.product;
-
-  const nutrients = product.nutriments ?? {};
-  const categories = product.categories_tags ?? [];
-
-  const isLiquid = categories.some((category) =>
-    /beverages|drinks|sodas|juices|waters|teas|coffees/i.test(
-      category
-    )
-  );
-
-  const novaRaw = product.nova_group;
-
-  const nova_group: 1 | 2 | 3 | 4 =
-    novaRaw === 1 ||
-    novaRaw === 2 ||
-    novaRaw === 3 ||
-    novaRaw === 4
-      ? novaRaw
-      : 3;
-
-  /*
-   * Scoring version 1 compatibility:
-   *
-   * Open Food Facts sugars_100g represents total
-   * sugars, not necessarily added sugars.
-   *
-   * This mapping is retained temporarily to preserve
-   * existing scoring behaviour.
-   */
-
-  const macros = {
-    kcal: Number(
-      nutrients["energy-kcal_100g"] ?? 0
-    ),
-
-    added_sugar_g: Number(
-      nutrients.sugars_100g ?? 0
-    ),
-
-    fiber_g: Number(
-      nutrients.fiber_100g ?? 0
-    ),
-
-    sat_fat_g: Number(
-      nutrients["saturated-fat_100g"] ?? 0
-    ),
-
-    protein_g: Number(
-      nutrients.proteins_100g ?? 0
-    ),
-
-    alcohol_g: Number(
-      nutrients.alcohol_100g ?? 0
-    ),
-
-    nova_group,
-
-    is_liquid: isLiquid,
-  };
-
-  return {
-    source: "open_food_facts" as const,
-
-    name:
-      product.product_name ||
-      `Barcode ${barcode}`,
-
-    barcode,
-
-    macros,
-
-    impact: computeVisceralScore(macros),
-
-    warnings: [
-      "Total sugars are used as a provisional scoring proxy.",
-      "Missing nutritional values may be represented as zero.",
-      "Missing NOVA classification defaults to group 3.",
-      "This score is informational and is not a clinical risk assessment.",
-    ],
-  };
-}
-
-// ---------------------------------------------------------
 // Stage 1: Barcode lookup
 // ---------------------------------------------------------
 
@@ -217,7 +79,7 @@ async function handleBarcodeRequest(req: NextRequest) {
 
   const barcode =
     typeof body?.barcode === "string"
-      ? body.barcode.trim()
+      ? body.barcode.replace(/\s+/g, "")
       : "";
 
   if (!barcode) {
@@ -237,17 +99,18 @@ async function handleBarcodeRequest(req: NextRequest) {
   }
 
   try {
-    const product =
-      await lookupOpenFoodFacts(barcode);
+    const product = await lookupProduct(barcode);
 
     if (!product) {
       return NextResponse.json(
-        { error: "Barcode not found" },
+        { error: "Barcode not found", barcode },
         { status: 404 }
       );
     }
 
-    return NextResponse.json(product);
+    return NextResponse.json(
+      assessProduct(product, barcode)
+    );
   } catch (error) {
     console.error(
       "[BARCODE] Lookup failed:",
@@ -262,7 +125,6 @@ async function handleBarcodeRequest(req: NextRequest) {
     );
   }
 }
-
 // ---------------------------------------------------------
 // Image signature validation
 // ---------------------------------------------------------
@@ -460,12 +322,9 @@ async function handleImageRequest(req: NextRequest) {
     if (cached) {
       logScanStage("Cache hit");
 
-      return NextResponse.json({
-        source: "cache",
-        food: cached,
-        ...scoreExtractedFood(cached),
-        ai_cost_micro_usd: 0,
-      });
+      return NextResponse.json(
+        scoreExtractedFood(cached, "cache")
+      );
     }
 
     logScanStage("Cache miss");
@@ -565,7 +424,8 @@ async function handleImageRequest(req: NextRequest) {
     logScanStage("Calculating visceral assessment");
 
     const assessment = scoreExtractedFood(
-      extraction
+      extraction,
+      "gemini"
     );
 
     logScanStage("Visceral assessment completed");
@@ -604,10 +464,6 @@ async function handleImageRequest(req: NextRequest) {
     logScanStage("Returning successful analysis");
 
     return NextResponse.json({
-      source: "gemini",
-
-      food: extraction,
-
       ...assessment,
 
       quota: {
