@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import type { Session } from "@supabase/supabase-js";
+import { FoodLogSummary } from "@/components/FoodLogSummary";
 import { getSupabaseBrowserClient } from "@/lib/supabase/browser";
 
 interface Measurement {
@@ -240,7 +241,7 @@ export default function ProgressPage() {
           Your Progress
         </h1>
         <p className="mt-3 max-w-2xl text-slate-600">
-          Track waist circumference, weight and activity. Look for
+          Track your food score, waist, weight and activity. Look for
           consistent changes over time rather than day-to-day fluctuations.
         </p>
       </header>
@@ -298,6 +299,8 @@ export default function ProgressPage() {
           </div>
         </section>
       )}
+
+      <FoodLogSummary accessToken={session.access_token} />
 
       <section className="rounded-2xl border border-slate-200 bg-white p-6">
         <h2 className="text-xl font-semibold">Record a measurement</h2>

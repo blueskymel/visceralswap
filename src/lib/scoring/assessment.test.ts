@@ -55,6 +55,17 @@ test("alcoholic drinks are not assumed alcohol-free", () => {
   assert.equal(zero.macros.alcohol_g, 0);
 });
 
+test("deep-fried foods are detected from name or preparation, stir-fries are not", () => {
+  const fried = (food_name: string, preparation: string | null = null) =>
+    fillMissingNutrition({ ...unknownNutrients, food_name, preparation }).macros.is_fried;
+
+  assert.equal(fried("French fries"), true);
+  assert.equal(fried("Chicken", "deep-fried"), true);
+  assert.equal(fried("Chicken stir-fry"), false);
+  assert.equal(fried("Air-fried chips"), false);
+  assert.equal(fried("Grilled salmon"), false);
+});
+
 test("a condiment does not make a whole meal ultra-processed", () => {
   const meal = combineMacros([
     { kcal: 500, added_sugar_g: 0, fiber_g: 6, sat_fat_g: 3, protein_g: 35, alcohol_g: 0, nova_group: 1, is_liquid: false },

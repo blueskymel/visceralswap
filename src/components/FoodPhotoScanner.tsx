@@ -7,6 +7,7 @@ import { LiveBarcodeScanner } from "@/components/LiveBarcodeScanner";
 import { ScanResultCard } from "@/components/ScanResultCard";
 import { detectBarcodeInImage } from "@/lib/barcode/detect";
 import { hasValidCheckDigit } from "@/lib/barcode/gtin";
+import type { FoodLogRequest } from "@/lib/foodlog/validate";
 import { prepareUploadImage } from "@/lib/image/prepare";
 import type { ScanAssessment } from "@/lib/scoring/assessment";
 
@@ -168,6 +169,22 @@ export function FoodPhotoScanner({
     }
   }
 
+  async function logFood(entry: FoodLogRequest) {
+    const response = await fetch("/api/food-log", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(entry),
+    });
+
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error || "Couldn't save to your food log.");
+    }
+  }
+
   function submitManualCode(event: FormEvent) {
     event.preventDefault();
     const code = manualCode.replace(/\D/g, "");
@@ -313,6 +330,7 @@ export function FoodPhotoScanner({
             window.scrollTo({ top: 0, behavior: "smooth" });
             void runBarcodeLookup(barcode);
           }}
+          onLog={accessToken ? logFood : undefined}
         />
       )}
 

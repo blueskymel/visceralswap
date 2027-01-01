@@ -23,6 +23,8 @@ The scanner (`/scan`) supports food photos, live barcode scanning and typed barc
 - **Barcodes** are looked up in [Open Food Facts](https://world.openfoodfacts.org) (no key needed). If a barcode isn't found, the photo falls back to AI analysis.
 - **Photos** are analysed by Gemini. Set `GEMINI_API_KEY` (and optionally `GEMINI_VISION_MODEL`) in `.env.local`.
 - Every result gets a best-effort Visceral Impact Score (missing nutrients are estimated and shown as such), the factors driving the score, and healthier swaps when the score is 35 or higher.
+- Better-product suggestions prefer products sold in the user's country (from the `x-vercel-ip-country` header or browser language), then fall back to global results.
+- Signed-in users can add results to their food log; the Progress page shows daily food scores and trends. Apply `supabase/migrations/007_food_log.sql` first — it also enables row level security on `food_entries`.
 
 Run the unit tests with `npm test`. Modules imported by tests must use explicit `.ts` extensions (Node's type stripping requires them).
 

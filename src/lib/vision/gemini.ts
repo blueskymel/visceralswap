@@ -158,67 +158,72 @@ FOOD IDENTIFICATION RULES:
 4. If the photo is unclear, give your most likely
    identification and set confidence to "low".
 
+5. Set preparation to the cooking method when it can
+   be seen or reasonably inferred, for example
+   "deep-fried", "pan-fried", "grilled", "baked",
+   "steamed" or "raw".
+
 PORTION ESTIMATION:
 
-5. Estimate the portion weight (or volume in ml for
+6. Estimate the portion weight (or volume in ml for
    drinks, treating 1 ml as 1 g) using plates,
    cutlery, hands, cans and packaging as references.
 
-6. If the portion cannot be judged, assume one
+7. If the portion cannot be judged, assume one
    typical serving and say so in assumptions.
 
 NUTRITION ESTIMATION:
 
-7. Estimate nutritional values for the pictured
+8. Estimate nutritional values for the pictured
    portion (not per 100 g).
 
-8. If a nutrition information panel is visible, read
+9. If a nutrition information panel is visible, read
    the values from it, scale them to the pictured
    portion, and set nutrition_source to "label".
 
-9. Otherwise use typical food-composition values for
+10. Otherwise use typical food-composition values for
    the identified food and portion and set
    nutrition_source to "estimated".
 
-10. Provide a numeric best estimate for every
+11. Provide a numeric best estimate for every
     nutrient. Use null only when the food itself
     cannot be identified at all.
 
-11. Total sugar and added sugar are different.
+12. Total sugar and added sugar are different.
     Natural sugars in whole fruit, vegetables and
     plain milk are not added sugar. Sugar in soft
     drinks, sweets, sauces, desserts and sweetened
     products is added sugar. Sugar in fruit juice,
     honey and syrups also counts as added sugar.
 
-12. alcohol_g is 0 for non-alcoholic foods.
+13. alcohol_g is 0 for non-alcoholic foods.
 
-13. Always estimate nova_group (1 unprocessed,
+14. Always estimate nova_group (1 unprocessed,
     2 culinary ingredient, 3 processed,
     4 ultra-processed).
 
-14. Record important uncertainty in assumptions,
+15. Record important uncertainty in assumptions,
     briefly (max 3 per food).
 
 HEALTHIER SWAPS:
 
-15. For every food with notable added sugar, alcohol,
+16. For every food with notable added sugar, alcohol,
     saturated fat, refined starch or ultra-processing,
     suggest up to 2 specific, realistic healthier
     swaps that would lower visceral fat impact, with a
     one-sentence reason each. Prefer swaps that keep
     a similar taste, texture or occasion.
 
-16. Use an empty healthier_swaps array for foods that
+17. Use an empty healthier_swaps array for foods that
     are already a healthy choice.
 
 SAFETY:
 
-17. Do not provide medical diagnoses.
+18. Do not provide medical diagnoses.
 
-18. Do not calculate a visceral impact score.
+19. Do not calculate a visceral impact score.
 
-19. Return valid JSON only, without Markdown.
+20. Return valid JSON only, without Markdown.
 `;
 
 // ---------------------------------------------------------

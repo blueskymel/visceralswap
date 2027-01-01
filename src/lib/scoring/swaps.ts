@@ -178,6 +178,12 @@ function driverSwaps(
       case "refined_carbs":
         swaps.push({ title: "Add vegetables, legumes or whole grains", reason: "This is energy-dense with little fibre to slow digestion." });
         break;
+      case "energy":
+        swaps.push({ title: "A smaller portion, topped up with salad or vegetables", reason: "The amount of energy in this serving is a big part of the score." });
+        break;
+      case "fried":
+        swaps.push({ title: "An oven-baked, grilled or air-fried version", reason: "Deep-frying adds a lot of oil and energy." });
+        break;
     }
   }
 

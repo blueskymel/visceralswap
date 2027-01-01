@@ -64,13 +64,13 @@ export function computeVisceralScore(
     addDriver("alcohol", "Alcohol", Math.min(70, alcohol * 3 + 20));
   }
 
-  // 2. Added sugar & liquid fructose penalty
+  // 2. Added sugar & liquid fructose penalty: a can of soft drink scores high
   if (sugar > 0) {
     const sugarPoints = isLiquid ? sugar * 2.4 : sugar * 1.35;
     addDriver(
       "added_sugar",
       isLiquid ? "Liquid sugar" : "Added sugar",
-      Math.min(45, sugarPoints)
+      Math.min(isLiquid ? 60 : 45, sugarPoints)
     );
     if (isLiquid && sugar >= 8) {
       flags.add("liquid_fructose");
@@ -92,10 +92,15 @@ export function computeVisceralScore(
     addDriver("saturated_fat", "Saturated fat", Math.min(18, satFat * 1.1));
   }
 
+  // Fibre per 100 kcal separates whole-plant foods from energy-dense foods
+  // that happen to contain some fibre (e.g. fries).
+  const fiberDensity = kcal > 0 ? (fiber / kcal) * 100 : Infinity;
+
   // 5. Fiber buffer credit (whole-plant foods)
   if (fiber >= 3 && !isLiquid) {
     flags.add("fiber_buffer_credit");
-    addDriver("fiber", "Fibre", -Math.min(18, fiber * 2.2));
+    const densityFactor = Math.min(1, fiberDensity / 1.5);
+    addDriver("fiber", "Fibre", -Math.min(18, fiber * 2.2) * densityFactor);
   }
 
   // 6. Protein satiety credit (solid meals)
@@ -105,12 +110,24 @@ export function computeVisceralScore(
   }
 
   // 7. High-calorie low-fiber / refined-carb check (when sugar wasn't explicitly high)
-  if (!isLiquid && kcal >= 250 && fiber < 2 && sugar < 6) {
+  if (!isLiquid && kcal >= 250 && fiberDensity < 1 && sugar < 6) {
     flags.add("refined_carb_no_fiber");
-    addDriver("refined_carbs", "Energy-dense, low fibre", 8);
+    addDriver("refined_carbs", "Refined, low fibre", 8);
   }
 
-  // 8. Zero-calorie beverage edge case
+  // 8. Energy load: a large energy surplus is the main route to fat gain
+  if (kcal > 250) {
+    flags.add("energy_dense");
+    addDriver("energy", "High energy", Math.min(20, (kcal - 250) / 15));
+  }
+
+  // 9. Deep-fried foods
+  if (input.is_fried) {
+    flags.add("deep_fried");
+    addDriver("fried", "Deep-fried", 10);
+  }
+
+  // 10. Zero-calorie beverage edge case
   if (isLiquid && kcal <= 5 && sugar === 0 && alcohol === 0) {
     flags.add("zero_cal_beverage");
     if (raw > 16) {

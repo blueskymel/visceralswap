@@ -18,6 +18,8 @@ export interface PartialNutrition {
   alcohol_g: number | null;
   nova_group: 1 | 2 | 3 | 4 | null;
   is_liquid: boolean;
+  preparation?: string | null;
+  is_fried?: boolean;
 }
 
 export interface FilledNutrition {
@@ -39,6 +41,16 @@ const NON_ALCOHOLIC =
 
 const ULTRA_PROCESSED_HINT =
   /\b(soda|cola|soft drink|energy drink|chips|crisps|nuggets|hot dog|sausage|candy|lollies|cookie|biscuit|donut|doughnut|cereal|instant noodles|frozen pizza|ice cream|chocolate bar|muesli bar|protein bar)\b/i;
+
+const DEEP_FRIED =
+  /\b(deep[- ]?fried|fried|battered|tempura|fries|hot chips|crisps|potato chips|corn chips|tortilla chips|schnitzel|nuggets|fritters?|doughnuts?|donuts?|churros?|spring rolls?|samosas?|onion rings|hash browns?|fish and chips|fried chicken)\b/i;
+
+// Lightly cooked in a pan or air fryer; not treated as deep-fried.
+const LIGHTLY_FRIED = /\b(stir[- ]?fr(y|ied)|air[- ]?fr(y|ied|yer)|pan[- ]?fried|fried eggs?)\b/i;
+
+export function looksDeepFried(text: string): boolean {
+  return DEEP_FRIED.test(text) && !LIGHTLY_FRIED.test(text);
+}
 
 function isKnown(value: number | null | undefined): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
@@ -141,6 +153,9 @@ export function fillMissingNutrition(
       alcohol_g: alcohol,
       nova_group: nova,
       is_liquid: input.is_liquid,
+      is_fried:
+        input.is_fried ??
+        looksDeepFried(`${name} ${input.preparation ?? ""}`),
     },
     estimated_fields: estimated,
     notes,
@@ -195,8 +210,9 @@ export function combineMacros(
 ): VisceralScoringInput | null {
   if (items.length === 0) return null;
 
-  const sum = (key: keyof Omit<VisceralScoringInput, "nova_group" | "is_liquid">) =>
-    round1(items.reduce((total, item) => total + item[key], 0));
+  const sum = (
+    key: "kcal" | "added_sugar_g" | "fiber_g" | "sat_fat_g" | "protein_g" | "alcohol_g"
+  ) => round1(items.reduce((total, item) => total + item[key], 0));
 
   const totalKcal = items.reduce((total, item) => total + item.kcal, 0);
 
@@ -221,5 +237,6 @@ export function combineMacros(
     alcohol_g: sum("alcohol_g"),
     nova_group: nova,
     is_liquid: items.every((item) => item.is_liquid),
+    is_fried: items.some((item) => item.is_fried),
   };
 }

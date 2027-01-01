@@ -177,6 +177,9 @@ export function per100g(product: OffProduct): PartialNutrition {
     alcohol_g: num(n["alcohol_100g"]),
     nova_group: parseNova(product.nova_group),
     is_liquid: isLiquidProduct(product),
+    is_fried: (product.categories_tags ?? []).some((category) =>
+      /crisps|potato-chips|corn-chips|tortilla-chips|fries|fried/i.test(category)
+    ),
   };
 }
 
@@ -274,14 +277,71 @@ const SEARCH_FIELDS = [
 ].join(",");
 
 /**
+ * Convert an ISO 3166 country code (e.g. "AU") to an Open Food Facts
+ * country tag (e.g. "en:australia").
+ */
+export function countryTagFromCode(code: string | null | undefined): string | null {
+  if (!code || !/^[A-Za-z]{2}$/.test(code)) return null;
+
+  try {
+    const name = new Intl.DisplayNames(["en"], { type: "region" }).of(
+      code.toUpperCase()
+    );
+    if (!name || name.toUpperCase() === code.toUpperCase()) return null;
+    return `en:${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`;
+  } catch {
+    return null;
+  }
+}
+
+function hasCoreLabelValues(candidate: OffProduct): boolean {
+  const n = candidate.nutriments ?? {};
+  return (
+    Boolean(candidate.product_name?.trim()) &&
+    num(n["sugars_100g"]) !== null &&
+    num(n["saturated-fat_100g"]) !== null &&
+    (num(n["energy-kcal_100g"]) !== null || num(n["energy_100g"]) !== null)
+  );
+}
+
+async function searchCategory(
+  category: string,
+  countryTag: string | null
+): Promise<OffProduct[]> {
+  const country = countryTag
+    ? `&countries_tags=${encodeURIComponent(countryTag)}`
+    : "";
+
+  const path =
+    `/api/v2/search?categories_tags=${encodeURIComponent(category)}${country}` +
+    `&fields=${SEARCH_FIELDS}&page_size=50&sort_by=unique_scans_n`;
+
+  let response = await offFetch(path, 9000);
+
+  // The search service is frequently briefly overloaded; retry once.
+  if (response.status === 503 || response.status === 429) {
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    response = await offFetch(path, 9000);
+  }
+
+  if (!response.ok) return [];
+
+  const json = (await response.json()) as { products?: OffProduct[] };
+  return json.products ?? [];
+}
+
+/**
  * Find popular products in the same category that score meaningfully
  * better per 100 g, so products with different serving sizes compare fairly.
+ * Products sold in the user's country are preferred over global results.
  */
 export async function findBetterProducts(
   product: OffProduct,
   barcode: string,
-  limit = 3
+  options: { limit?: number; countryTag?: string | null } = {}
 ): Promise<SwapSuggestion[]> {
+  const limit = options.limit ?? 3;
+  const countryTag = options.countryTag ?? null;
   const current = scoreBestEffort(per100g(product)).impact.score;
   const unit = isLiquidProduct(product) ? "ml" : "g";
   const categories = Array.from(
@@ -296,35 +356,34 @@ export async function findBetterProducts(
     )
   ).slice(0, 2);
 
+  // Search is slow (~4 s per request), so run every query in parallel and
+  // merge them in priority order: local results first, then global.
+  const queries = [
+    ...(countryTag
+      ? categories.map((category) => ({ category, country: countryTag }))
+      : []),
+    ...categories.map((category) => ({ category, country: null })),
+  ];
+
+  const results = await Promise.allSettled(
+    queries.map(({ category, country }) => searchCategory(category, country))
+  );
+
+  const excluded = new Set(barcodeVariants(barcode));
   const found = new Map<string, SwapSuggestion>();
+  const seenTitles = new Set<string>();
 
-  for (const category of categories) {
-    if (found.size >= limit) break;
+  results.forEach((result, index) => {
+    if (result.status !== "fulfilled") return;
+    const isLocal = queries[index].country !== null;
 
-    const response = await offFetch(
-      `/api/v2/search?categories_tags=${encodeURIComponent(category)}` +
-        `&fields=${SEARCH_FIELDS}&page_size=50&sort_by=unique_scans_n`,
-      9000
-    );
-
-    if (!response.ok) continue;
-
-    const json = (await response.json()) as { products?: OffProduct[] };
-
-    const candidates = (json.products ?? [])
-      .filter((candidate) => {
-        const code = candidate.code ?? "";
-        if (!code || barcodeVariants(barcode).includes(code)) return false;
-        const n = candidate.nutriments ?? {};
-        // Only compare products that list the core label values.
-        return (
-          Boolean(candidate.product_name?.trim()) &&
-          num(n["sugars_100g"]) !== null &&
-          num(n["saturated-fat_100g"]) !== null &&
-          (num(n["energy-kcal_100g"]) !== null ||
-            num(n["energy_100g"]) !== null)
-        );
-      })
+    const candidates = result.value
+      .filter(
+        (candidate) =>
+          Boolean(candidate.code) &&
+          !excluded.has(candidate.code!) &&
+          hasCoreLabelValues(candidate)
+      )
       .map((candidate) => ({
         candidate,
         score: scoreBestEffort(per100g(candidate)).impact.score,
@@ -333,25 +392,31 @@ export async function findBetterProducts(
       .sort((a, b) => a.score - b.score);
 
     for (const { candidate, score } of candidates) {
-      if (found.size >= limit) break;
+      if (found.size >= limit) return;
       const code = candidate.code!;
-      if (found.has(code)) continue;
-
       const brand = candidate.brands?.split(",")[0]?.trim();
       const name = candidate.product_name!.trim();
+      const title =
+        brand && !name.toLowerCase().includes(brand.toLowerCase())
+          ? `${brand} ${name}`
+          : name;
+      // The database often lists one product under several barcodes.
+      const titleKey = title.toLowerCase().replace(/[^a-z0-9]+/g, "");
+
+      if (found.has(code) || seenTitles.has(titleKey)) continue;
+      seenTitles.add(titleKey);
 
       found.set(code, {
-        title:
-          brand && !name.toLowerCase().includes(brand.toLowerCase())
-            ? `${brand} ${name}`
-            : name,
-        reason: `Scores ${score} vs ${current} per 100 ${unit} in the same category.`,
+        title,
+        reason:
+          `Scores ${score} vs ${current} per 100 ${unit} in the same category` +
+          (isLocal ? ", and is sold in your country." : "."),
         source: "database",
         score,
         barcode: code,
       });
     }
-  }
+  });
 
   return Array.from(found.values());
 }

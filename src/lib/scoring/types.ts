@@ -6,6 +6,8 @@ export type VisceralFlag =
   | "alcohol_lock"
   | "ultra_processed_nova4"
   | "refined_carb_no_fiber"
+  | "energy_dense"
+  | "deep_fried"
   | "fiber_buffer_credit"
   | "protein_satiety_credit"
   | "zero_cal_beverage";
@@ -19,6 +21,7 @@ export interface VisceralScoringInput {
   alcohol_g: number;
   nova_group: 1 | 2 | 3 | 4;
   is_liquid: boolean;
+  is_fried?: boolean;
 }
 
 export type ScoreDriverFactor =
@@ -28,6 +31,8 @@ export type ScoreDriverFactor =
   | "processing"
   | "saturated_fat"
   | "refined_carbs"
+  | "energy"
+  | "fried"
   | "fiber"
   | "protein"
   | "zero_cal_cap";

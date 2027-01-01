@@ -155,15 +155,22 @@ export function scoreFood(
  * scores better than its worst item: summed fibre/protein credits would
  * otherwise let a side dish "cancel out" a high-impact food.
  */
+export function mealImpactFromMacros(
+  items: VisceralScoringInput[]
+): VisceralScoreResult | null {
+  if (items.length === 0) return null;
+  const impacts = items.map((item) => computeVisceralScore(item));
+  if (items.length === 1) return impacts[0];
+
+  const meal = computeVisceralScore(combineMacros(items)!);
+  const worst = impacts.reduce((a, b) => (b.score > a.score ? b : a));
+
+  return worst.score > meal.score ? worst : meal;
+}
+
 export function scoreMeal(foods: ScoredFood[]): VisceralScoreResult | null {
   if (foods.length === 1) return foods[0].impact;
-  const combined = combineMacros(foods.map((food) => food.macros));
-  if (!combined) return null;
-
-  const meal = computeVisceralScore(combined);
-  const worst = foods.reduce((a, b) => (b.impact.score > a.impact.score ? b : a));
-
-  return worst.impact.score > meal.score ? worst.impact : meal;
+  return mealImpactFromMacros(foods.map((food) => food.macros));
 }
 
 /** Swaps for every food that needs one, taking turns from the worst-scoring food. */

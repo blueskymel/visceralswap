@@ -1,6 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+
+import type { FoodLogRequest } from "@/lib/foodlog/validate";
 
 import {
   interpretImpactScore,
@@ -277,13 +280,17 @@ function FoodPicker({
 export function ScanResultCard({
   result,
   onLookupBarcode,
+  onLog,
 }: {
   result: ScanAssessment;
   onLookupBarcode?: (barcode: string) => void;
+  onLog?: (entry: FoodLogRequest) => Promise<void>;
 }) {
   const [selected, setSelected] = useState<boolean[]>(() => result.foods.map(() => true));
   const [products, setProducts] = useState<SwapSuggestion[]>([]);
   const [productsLoaded, setProductsLoaded] = useState(false);
+  const [logState, setLogState] = useState<"idle" | "saving" | "saved">("idle");
+  const [logError, setLogError] = useState("");
 
   const isBarcode = result.source === "open_food_facts";
   const multiple = result.foods.length > 1;
@@ -292,6 +299,30 @@ export function ScanResultCard({
     () => result.foods.filter((_, index) => selected[index]),
     [result.foods, selected]
   );
+
+  async function logFood() {
+    if (!onLog || chosen.length === 0) return;
+
+    setLogState("saving");
+    setLogError("");
+
+    try {
+      await onLog({
+        name: multiple ? chosen.map((food) => food.food_name).join(" + ") : result.name,
+        source: isBarcode ? "barcode" : "photo",
+        barcode: result.barcode ?? null,
+        foods: chosen.map((food) => ({
+          food_name: food.food_name,
+          portion_g: food.estimated_portion_g,
+          macros: food.macros,
+        })),
+      });
+      setLogState("saved");
+    } catch (err) {
+      setLogState("idle");
+      setLogError(err instanceof Error ? err.message : "Couldn't save to your food log.");
+    }
+  }
 
   const impact = useMemo(
     () => (multiple ? scoreMeal(chosen) : result.impact),
@@ -398,10 +429,38 @@ export function ScanResultCard({
         <FoodPicker
           foods={result.foods}
           selected={selected}
-          onToggle={(index) =>
-            setSelected((current) => current.map((value, i) => (i === index ? !value : value)))
-          }
+          onToggle={(index) => {
+            setSelected((current) => current.map((value, i) => (i === index ? !value : value)));
+            if (logState === "saved") setLogState("idle");
+          }}
         />
+      )}
+
+      {onLog && impact && (
+        <div className="rounded-xl bg-white p-4">
+          {logState === "saved" ? (
+            <p className="text-sm font-medium text-emerald-800">
+              ✅ Added to your food log.{" "}
+              <Link href="/progress" className="underline">
+                See your progress
+              </Link>
+            </p>
+          ) : (
+            <button
+              type="button"
+              disabled={logState === "saving"}
+              onClick={logFood}
+              className="w-full rounded-xl bg-emerald-600 px-5 py-3 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {logState === "saving"
+                ? "Saving…"
+                : multiple
+                  ? `Add ${chosen.length} selected ${chosen.length === 1 ? "food" : "foods"} to my food log`
+                  : "Add to my food log"}
+            </button>
+          )}
+          {logError && <p role="alert" className="mt-2 text-sm text-red-700">{logError}</p>}
+        </div>
       )}
 
       {impact && <Drivers drivers={impact.drivers} />}

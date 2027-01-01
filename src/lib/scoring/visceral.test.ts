@@ -79,6 +79,36 @@ test("a single beer scores high", () => {
   assert.equal(res.tier, "high");
 });
 
+test("a can of soft drink scores high", () => {
+  const res = computeVisceralScore({
+    kcal: 139,
+    added_sugar_g: 35,
+    fiber_g: 0,
+    sat_fat_g: 0,
+    protein_g: 0,
+    alcohol_g: 0,
+    nova_group: 4,
+    is_liquid: true,
+  });
+  assert.equal(res.tier, "high");
+});
+
+test("a serve of deep-fried chips is not rewarded for its fibre", () => {
+  const res = computeVisceralScore({
+    kcal: 470,
+    added_sugar_g: 0,
+    fiber_g: 4,
+    sat_fat_g: 3,
+    protein_g: 5,
+    alcohol_g: 0,
+    nova_group: 3,
+    is_liquid: false,
+    is_fried: true,
+  });
+  assert.ok(res.score >= 35, `expected at least moderate, got ${res.score}`);
+  assert.ok(res.flags.includes("deep_fried"));
+});
+
 test("waist-to-height ratio threshold math", () => {
   const healthy = computeWaistToHeightRatio(84, 175);
   assert.equal(healthy.category, "healthy");
