@@ -1,29 +1,7 @@
 
 import Link from "next/link";
+import { ImpactScale } from "@/components/ImpactScale";
 import { WaistCalculator } from "@/components/WaistCalculator";
-
-const SCORE_BANDS = [
-  {
-    label: "0–34 Low",
-    dot: "bg-[#10b981]",
-    note: "Whole foods, unsweetened drinks",
-  },
-  {
-    label: "35–64 Moderate",
-    dot: "bg-[#f59e0b]",
-    note: "Watch portions and added sugar",
-  },
-  {
-    label: "65–84 High",
-    dot: "bg-[#f97316]",
-    note: "Liquid fructose and refined spikes",
-  },
-  {
-    label: "85–100 Severe",
-    dot: "bg-[#ef4444]",
-    note: "Higher estimated dietary impact",
-  },
-];
 
 export default function HomePage() {
   return (
@@ -124,28 +102,7 @@ export default function HomePage() {
       </section>
 
       <section className="rounded-2xl border border-slate-200 bg-white p-6">
-        <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
-          Visceral Impact Scale
-        </h2>
-
-        <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          {SCORE_BANDS.map((band) => (
-            <div
-              key={band.label}
-              className="flex items-center gap-3 rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-3"
-            >
-              <span className={`h-3 w-3 shrink-0 rounded-full ${band.dot}`} />
-              <div>
-                <div className="text-sm font-semibold text-slate-900">
-                  {band.label}
-                </div>
-                <div className="text-xs text-slate-600">
-                  {band.note}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
+        <ImpactScale />
 
         <p className="mt-4 text-xs leading-relaxed text-slate-500">
           The impact score is an estimate based on available food

@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 
+import { ImpactScale } from "@/components/ImpactScale";
+
 import type { FoodLogRequest } from "@/lib/foodlog/validate";
 
 import {
@@ -62,31 +64,6 @@ function ScoreGauge({ score }: { score: number }) {
       <div className="absolute inset-0 flex flex-col items-center justify-center">
         <span className={`text-4xl font-bold ${display.textClass}`}>{score}</span>
         <span className="text-xs text-slate-500">out of 100</span>
-      </div>
-    </div>
-  );
-}
-
-function ScaleBar({ score }: { score: number }) {
-  return (
-    <div className="mt-4">
-      <div className="relative flex h-2 overflow-hidden rounded-full">
-        <div className="w-[35%] bg-emerald-400" />
-        <div className="w-[30%] bg-amber-400" />
-        <div className="w-[20%] bg-orange-400" />
-        <div className="w-[15%] bg-red-500" />
-      </div>
-      <div className="relative h-3">
-        <div
-          className="absolute -top-0.5 h-0 w-0 -translate-x-1/2 border-x-[6px] border-b-[8px] border-x-transparent border-b-slate-800"
-          style={{ left: `${Math.max(0, Math.min(100, score))}%` }}
-        />
-      </div>
-      <div className="flex text-[11px] text-slate-500">
-        <span className="w-[35%]">Low</span>
-        <span className="w-[30%]">Moderate</span>
-        <span className="w-[20%]">High</span>
-        <span className="w-[15%] text-right">Very high</span>
       </div>
     </div>
   );
@@ -414,7 +391,9 @@ export function ScanResultCard({
               </span>
             </div>
           </div>
-          <ScaleBar score={impact.score} />
+          <div className="mt-5 border-t border-slate-100 pt-4">
+            <ImpactScale score={impact.score} title="Where this sits on the scale" />
+          </div>
           {isBarcode && result.per_100g_impact && result.serving_g && (
             <p className="mt-2 text-xs text-slate-500">
               Per 100 {result.foods[0].macros.is_liquid ? "ml" : "g"}: {result.per_100g_impact.score}/100

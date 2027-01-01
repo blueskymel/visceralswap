@@ -53,7 +53,7 @@ export function getImpactDisplay(score: number): ImpactDisplay {
     label: "Very high estimated impact",
     color: "red",
     className: "bg-red-100 text-red-800",
-    stroke: "#dc2626",
+    stroke: "#ef4444",
     textClass: "text-red-700",
   };
 }
