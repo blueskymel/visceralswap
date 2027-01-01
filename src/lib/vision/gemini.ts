@@ -200,7 +200,15 @@ NUTRITION ESTIMATION:
 
 14. Always estimate nova_group (1 unprocessed,
     2 culinary ingredient, 3 processed,
-    4 ultra-processed).
+    4 ultra-processed). Classify the food as eaten:
+    a home-style dish cooked from fresh meat, fish,
+    eggs, vegetables, rice or legumes is 1, even when
+    cooked with oil, salt, spices or a simple sauce.
+    Use 3 for foods like cheese, cured meat, canned
+    fish or simple bread, and 4 only for industrial
+    products such as soft drinks, packaged snacks,
+    nuggets, sausages, instant noodles or fast food.
+    If unsure between two groups, choose the lower.
 
 15. Record important uncertainty in assumptions,
     briefly (max 3 per food).

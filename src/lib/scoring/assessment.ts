@@ -3,7 +3,7 @@ import type {
   PartialNutrition,
   ScoreConfidence,
 } from "./estimate.ts";
-import { suggestSwaps } from "./swaps.ts";
+import { suggestSwaps, SWAP_THRESHOLD } from "./swaps.ts";
 import type { AiSwap, SwapSuggestion } from "./swaps.ts";
 import { computeVisceralScore } from "./visceral.ts";
 import type {
@@ -171,6 +171,28 @@ export function mealImpactFromMacros(
 export function scoreMeal(foods: ScoredFood[]): VisceralScoreResult | null {
   if (foods.length === 1) return foods[0].impact;
   return mealImpactFromMacros(foods.map((food) => food.macros));
+}
+
+/**
+ * Re-score a food the user says was home-cooked from fresh ingredients:
+ * it is treated as minimally processed (NOVA 1).
+ */
+export function asHomeCooked(food: ScoredFood): ScoredFood {
+  if (food.macros.nova_group === 1) return food;
+
+  const macros = { ...food.macros, nova_group: 1 as const };
+  const impact = computeVisceralScore(macros);
+
+  return {
+    ...food,
+    macros,
+    impact,
+    estimated_fields: food.estimated_fields.filter((field) => field !== "nova_group"),
+    swaps:
+      impact.score < SWAP_THRESHOLD
+        ? []
+        : food.swaps.filter((swap) => !/less processed/i.test(swap.title)),
+  };
 }
 
 /** Swaps for every food that needs one, taking turns from the worst-scoring food. */

@@ -109,16 +109,28 @@ export function computeVisceralScore(
     addDriver("protein", "Protein", -Math.min(14, (protein - 10) * 0.45));
   }
 
-  // 7. High-calorie low-fiber / refined-carb check (when sugar wasn't explicitly high)
-  if (!isLiquid && kcal >= 250 && fiberDensity < 1 && sugar < 6) {
+  // 7. Refined carbs: energy-dense, carb-based food with little fibre
+  // (when sugar wasn't explicitly high). Meat and other protein/fat dishes
+  // naturally have no fibre and are not refined carbs.
+  // Without a carb value, estimate carbs as the energy left after protein
+  // and fat (total fat is roughly 2.5x saturated fat).
+  const carbs =
+    typeof input.carbohydrates_g === "number" && Number.isFinite(input.carbohydrates_g)
+      ? input.carbohydrates_g
+      : Math.max(0, kcal - protein * 4 - satFat * 2.5 * 9 - alcohol * 7) / 4;
+  const carbBased = kcal > 0 && (carbs * 4) / kcal >= 0.4;
+
+  if (!isLiquid && kcal >= 250 && fiberDensity < 1 && sugar < 6 && carbBased) {
     flags.add("refined_carb_no_fiber");
     addDriver("refined_carbs", "Refined, low fibre", 8);
   }
 
-  // 8. Energy load: a large energy surplus is the main route to fat gain
-  if (kcal > 250) {
+  // 8. Energy load: a large energy surplus is the main route to fat gain.
+  // Protein energy is excluded: it is satiating and not linked to visceral fat gain.
+  const nonProteinKcal = Math.max(0, kcal - protein * 4);
+  if (nonProteinKcal > 250) {
     flags.add("energy_dense");
-    addDriver("energy", "High energy", Math.min(20, (kcal - 250) / 15));
+    addDriver("energy", "High energy", Math.min(20, (nonProteinKcal - 250) / 15));
   }
 
   // 9. Deep-fried foods

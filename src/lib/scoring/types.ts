@@ -22,6 +22,8 @@ export interface VisceralScoringInput {
   nova_group: 1 | 2 | 3 | 4;
   is_liquid: boolean;
   is_fried?: boolean;
+  /** When known, lets the refined-carb check skip protein/fat dishes. */
+  carbohydrates_g?: number;
 }
 
 export type ScoreDriverFactor =

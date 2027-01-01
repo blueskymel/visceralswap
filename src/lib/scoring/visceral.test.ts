@@ -109,6 +109,38 @@ test("a serve of deep-fried chips is not rewarded for its fibre", () => {
   assert.ok(res.flags.includes("deep_fried"));
 });
 
+test("a home-cooked meat dish is not penalised as refined carbs or for protein energy", () => {
+  const meat = {
+    kcal: 650,
+    added_sugar_g: 1,
+    fiber_g: 0.5,
+    sat_fat_g: 8,
+    protein_g: 70,
+    alcohol_g: 0,
+    nova_group: 1 as const,
+    is_liquid: false,
+  };
+  const res = computeVisceralScore(meat);
+
+  assert.ok(!res.flags.includes("refined_carb_no_fiber"));
+  assert.equal(res.tier, "low");
+});
+
+test("white rice is still treated as refined carbs", () => {
+  const res = computeVisceralScore({
+    kcal: 390,
+    added_sugar_g: 0,
+    fiber_g: 1,
+    sat_fat_g: 0.2,
+    protein_g: 8,
+    alcohol_g: 0,
+    nova_group: 1,
+    is_liquid: false,
+    carbohydrates_g: 86,
+  });
+  assert.ok(res.flags.includes("refined_carb_no_fiber"));
+});
+
 test("waist-to-height ratio threshold math", () => {
   const healthy = computeWaistToHeightRatio(84, 175);
   assert.equal(healthy.category, "healthy");

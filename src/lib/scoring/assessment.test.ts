@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { mealSwaps, scoreFood, scoreMeal } from "./assessment.ts";
+import { asHomeCooked, mealSwaps, scoreFood, scoreMeal } from "./assessment.ts";
 import { combineMacros, fillMissingNutrition } from "./estimate.ts";
 import { suggestSwaps } from "./swaps.ts";
 import { computeVisceralScore } from "./visceral.ts";
@@ -84,6 +84,22 @@ test("meal score reflects only the foods that were eaten", () => {
   assert.ok(scoreMeal([salad, soda])!.score >= soda.impact.score, "a side dish can't cancel out the soda");
   assert.equal(mealSwaps([salad]).length, 0);
   assert.ok(mealSwaps([salad, soda])[0].reason.startsWith("Instead of Cola"));
+});
+
+test("marking a dish home-cooked scores it as unprocessed", () => {
+  const dish = scoreFood({
+    food_name: "Pan-fried beef and chicken in sauce",
+    confidence: "medium",
+    estimated_portion_g: 400,
+    nutrition_source: "estimated",
+    kcal: 650, added_sugar_g: 1, fiber_g: 0.5, sat_fat_g: 8, protein_g: 70,
+    alcohol_g: 0, nova_group: 3, is_liquid: false,
+  });
+  const home = asHomeCooked(dish);
+
+  assert.equal(home.macros.nova_group, 1);
+  assert.ok(home.impact.score < dish.impact.score);
+  assert.ok(!home.impact.drivers.some((driver) => driver.factor === "processing"));
 });
 
 test("swaps appear only for worse scores, AI suggestions first", () => {

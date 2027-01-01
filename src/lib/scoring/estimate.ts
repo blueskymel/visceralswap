@@ -156,6 +156,9 @@ export function fillMissingNutrition(
       is_fried:
         input.is_fried ??
         looksDeepFried(`${name} ${input.preparation ?? ""}`),
+      ...(isKnown(input.carbohydrates_g)
+        ? { carbohydrates_g: input.carbohydrates_g }
+        : {}),
     },
     estimated_fields: estimated,
     notes,
@@ -238,5 +241,8 @@ export function combineMacros(
     nova_group: nova,
     is_liquid: items.every((item) => item.is_liquid),
     is_fried: items.some((item) => item.is_fried),
+    ...(items.every((item) => typeof item.carbohydrates_g === "number")
+      ? { carbohydrates_g: round1(items.reduce((total, item) => total + item.carbohydrates_g!, 0)) }
+      : {}),
   };
 }

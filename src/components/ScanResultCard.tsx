@@ -8,6 +8,7 @@ import { ImpactScale } from "@/components/ImpactScale";
 import type { FoodLogRequest } from "@/lib/foodlog/validate";
 
 import {
+  asHomeCooked,
   interpretImpactScore,
   lowestConfidence,
   mealSwaps,
@@ -268,13 +269,21 @@ export function ScanResultCard({
   const [productsLoaded, setProductsLoaded] = useState(false);
   const [logState, setLogState] = useState<"idle" | "saving" | "saved">("idle");
   const [logError, setLogError] = useState("");
+  const [homeCooked, setHomeCooked] = useState(false);
 
   const isBarcode = result.source === "open_food_facts";
   const multiple = result.foods.length > 1;
+  const canBeHomeCooked =
+    !isBarcode && result.foods.some((food) => food.macros.nova_group > 1);
+
+  const foods = useMemo(
+    () => (homeCooked ? result.foods.map(asHomeCooked) : result.foods),
+    [homeCooked, result.foods]
+  );
 
   const chosen = useMemo(
-    () => result.foods.filter((_, index) => selected[index]),
-    [result.foods, selected]
+    () => foods.filter((_, index) => selected[index]),
+    [foods, selected]
   );
 
   async function logFood() {
@@ -302,8 +311,8 @@ export function ScanResultCard({
   }
 
   const impact = useMemo(
-    () => (multiple ? scoreMeal(chosen) : result.impact),
-    [multiple, chosen, result.impact]
+    () => (multiple ? scoreMeal(chosen) : foods[0].impact),
+    [multiple, chosen, foods]
   );
 
   const macros = useMemo(
@@ -312,8 +321,8 @@ export function ScanResultCard({
   );
 
   const swaps = useMemo(
-    () => (multiple ? mealSwaps(chosen) : result.swaps),
-    [multiple, chosen, result.swaps]
+    () => (multiple ? mealSwaps(chosen) : foods[0].swaps),
+    [multiple, chosen, foods]
   );
 
   const needsSwaps = impact !== null && impact.score >= SWAP_THRESHOLD;
@@ -347,7 +356,7 @@ export function ScanResultCard({
   const confidence = lowestConfidence(chosen.map((food) => food.score_confidence));
   const estimatedFields = multiple
     ? Array.from(new Set(chosen.flatMap((food) => food.estimated_fields)))
-    : result.foods[0].estimated_fields;
+    : foods[0].estimated_fields;
 
   const nutritionHeading = isBarcode
     ? result.serving_g
@@ -404,9 +413,30 @@ export function ScanResultCard({
         <p className="rounded-xl bg-white p-4 text-sm text-slate-600">Select at least one food to see a score.</p>
       )}
 
+      {canBeHomeCooked && (
+        <label className="flex cursor-pointer items-start gap-3 rounded-xl bg-white p-4">
+          <input
+            type="checkbox"
+            checked={homeCooked}
+            onChange={(event) => {
+              setHomeCooked(event.target.checked);
+              if (logState === "saved") setLogState("idle");
+            }}
+            className="mt-0.5 h-4 w-4 shrink-0 accent-emerald-600"
+          />
+          <span>
+            <span className="block text-sm font-semibold text-slate-900">Home-cooked from fresh ingredients</span>
+            <span className="block text-xs text-slate-500">
+              Tick this if you made it yourself from fresh meat, fish, vegetables or grains. It&apos;s then scored as
+              unprocessed rather than processed.
+            </span>
+          </span>
+        </label>
+      )}
+
       {multiple && (
         <FoodPicker
-          foods={result.foods}
+          foods={foods}
           selected={selected}
           onToggle={(index) => {
             setSelected((current) => current.map((value, i) => (i === index ? !value : value)));

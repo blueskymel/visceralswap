@@ -52,6 +52,10 @@ function parseMacros(value: unknown): VisceralScoringInput | null {
   const nova = v.nova_group;
   if (nova !== 1 && nova !== 2 && nova !== 3 && nova !== 4) return null;
 
+  const carbs = v.carbohydrates_g;
+  const validCarbs =
+    typeof carbs === "number" && Number.isFinite(carbs) && carbs >= 0 && carbs <= 1000;
+
   return {
     kcal: macros.kcal,
     added_sugar_g: macros.added_sugar_g,
@@ -62,6 +66,7 @@ function parseMacros(value: unknown): VisceralScoringInput | null {
     nova_group: nova,
     is_liquid: v.is_liquid === true,
     is_fried: v.is_fried === true,
+    ...(validCarbs ? { carbohydrates_g: carbs } : {}),
   };
 }
 
